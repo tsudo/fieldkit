@@ -13,7 +13,11 @@ public sealed record WingetUpgrade(string Name, string Id, string InstalledVersi
 /// </summary>
 public sealed record WingetScan(IReadOnlySet<string>? InstalledIds, IReadOnlyList<WingetUpgrade> Upgrades, string? Problem);
 
-public sealed record WingetOutcome(bool Succeeded, int ExitCode, string Message);
+/// <param name="Transient">
+/// The failure depends on the moment (the app was running, the run was stopped),
+/// so it says nothing about whether the next attempt will work.
+/// </param>
+public sealed record WingetOutcome(bool Succeeded, int ExitCode, string Message, bool Transient = false);
 
 /// <summary>
 /// Everything FieldKit asks of winget: what is installed, what has an update,
@@ -36,6 +40,10 @@ public sealed partial class WingetService
     private const int CancelledInInstaller = unchecked((int)0x8A15010C);
     private const int InstallerSaysAlreadyInstalled = unchecked((int)0x8A15010D);
     private const int BlockedByPolicy = unchecked((int)0x8A15003A);
+    /// <summary>The package is installed for one user and winget will not update it from an elevated process.</summary>
+    internal const int UserScopeFromAdmin = unchecked((int)0x8A15007D);
+    /// <summary>The new version uses a different installer type; winget wants an uninstall first.</summary>
+    internal const int InstallTechnologyMismatch = unchecked((int)0x8A15008E);
 
     private readonly Logger _logger;
 
@@ -263,19 +271,55 @@ public sealed partial class WingetService
         if (winget is null)
             return new WingetOutcome(false, -1, "winget is not installed for this account");
 
+        var arguments = BuildPackageArguments(verb, packageId);
         var result = await CommandRunner.RunAsync(
             winget,
-            BuildPackageArguments(verb, packageId),
+            arguments,
             (line, level) => _logger.Log($"[{packageId}] {line}", level),
             ct,
             line => !string.IsNullOrWhiteSpace(line),
             Encoding.UTF8,
             TimeSpan.FromMinutes(30));
 
-        return DescribeExit(verb, result.ExitCode);
+        if (result.ExitCode == UserScopeFromAdmin && verb == "upgrade")
+            return await RunAsSignedInUserAsync(winget, verb, packageId, arguments, ct);
+
+        return DescribeExit(verb, result.ExitCode, result.AllLines);
     }
 
-    public static WingetOutcome DescribeExit(string verb, int exitCode) => exitCode switch
+    /// <summary>
+    /// Retries a user-scope package as the signed-in user, without elevation.
+    /// See <see cref="UserContextRunner"/> for how and when that is possible.
+    /// </summary>
+    private async Task<WingetOutcome> RunAsSignedInUserAsync(string winget, string verb, string packageId,
+        string arguments, CancellationToken ct)
+    {
+        if (!UserContextRunner.IsAvailable(out var user, out var reason))
+        {
+            _logger.Log($"[{packageId}] Installed for one user only; cannot retry as that user. {reason}", "WARN");
+            return new WingetOutcome(false, UserScopeFromAdmin, $"Installed for your account only. {reason}");
+        }
+
+        _logger.Log($"[{packageId}] Installed for {user} only. Retrying without administrator rights as {user}.");
+        try
+        {
+            var result = await UserContextRunner.RunAsync(user, winget, arguments, TimeSpan.FromMinutes(30), ct);
+            foreach (var line in result.Output) _logger.Log($"[{packageId}] {line}", CommandRunner.ClassifyOutputLine(line, "INFO"));
+            foreach (var note in result.Error) _logger.Log($"[{packageId}] {note}", "WARN");
+
+            var outcome = DescribeExit(verb, result.ExitCode, result.Output);
+            return outcome.Succeeded ? outcome with { Message = $"{outcome.Message} (as {user})" } : outcome;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or ArgumentException
+                                       or IOException or UnauthorizedAccessException)
+        {
+            _logger.Log($"[{packageId}] Run as {user} failed: {ex.Message}", "ERROR");
+            return new WingetOutcome(false, UserScopeFromAdmin,
+                $"Installed for your account only, and the retry as {user} failed: {ex.Message}");
+        }
+    }
+
+    public static WingetOutcome DescribeExit(string verb, int exitCode, IReadOnlyList<string>? output = null) => exitCode switch
     {
         0 => new WingetOutcome(true, 0, verb == "install" ? "Installed" : "Updated"),
         NoApplicableUpgrade => new WingetOutcome(true, exitCode, "Already up to date"),
@@ -283,11 +327,64 @@ public sealed partial class WingetService
         RebootRequiredToFinish or RebootInitiated => new WingetOutcome(true, exitCode, "Done. Restart the PC to finish."),
         CancelledInInstaller => new WingetOutcome(false, exitCode, "Cancelled in the app's installer"),
         NoPackagesFound => new WingetOutcome(false, exitCode, "winget could not find this package"),
-        PackageInUse => new WingetOutcome(false, exitCode, "The app is running. Close it and try again."),
+        PackageInUse => new WingetOutcome(false, exitCode, "The app is running. Close it and try again.", Transient: true),
         BlockedByPolicy => new WingetOutcome(false, exitCode, "Blocked by a policy on this PC"),
-        InstallerFailed => new WingetOutcome(false, exitCode, "The app's installer failed. See the log."),
+        UserScopeFromAdmin => new WingetOutcome(false, exitCode,
+            "Installed for your account only, so it can't be updated with administrator rights."),
+        InstallTechnologyMismatch => new WingetOutcome(false, exitCode,
+            "The new version uses a different installer. Uninstall the app, then install the new version."),
+        InstallerFailed => new WingetOutcome(false, exitCode, InstallerExitCode(output) is { } code
+            ? $"The app's installer failed with exit code {code}."
+            : "The app's installer failed."),
+        // A portable app (uv, ripgrep) whose exe is running can't be replaced:
+        // winget prints only "Access is denied." and exits with 1. Only a line
+        // that is exactly that counts, so a package name cannot trigger it.
+        _ when MentionsAccessDenied(output) => new WingetOutcome(false, exitCode,
+            "Windows denied access to the app's files. If the app is running, close it and try again.", Transient: true),
         _ => new WingetOutcome(false, exitCode, $"winget returned 0x{exitCode:X8}. See the log.")
     };
+
+    internal static bool MentionsAccessDenied(IReadOnlyList<string>? output) =>
+        output is not null && output.Any(line =>
+            AnsiPattern().Replace(line, "").Trim().Equals("Access is denied.", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The number in winget's "Installer failed with exit code: N" line, or null.</summary>
+    internal static string? InstallerExitCode(IReadOnlyList<string>? output)
+    {
+        if (output is null) return null;
+        foreach (var line in output)
+        {
+            var match = InstallerExitPattern().Match(AnsiPattern().Replace(line, ""));
+            if (match.Success) return match.Groups[1].Value;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// How an installed version reads on screen. winget prints "&lt; 8.0.0" when it
+    /// knows only that the installed version is older than the new one.
+    /// </summary>
+    public static string FormatInstalledVersion(string installed) =>
+        installed.StartsWith("< ", StringComparison.Ordinal) ? $"unknown (older than {installed[2..]})"
+        : installed.StartsWith("> ", StringComparison.Ordinal) ? $"unknown (newer than {installed[2..]})"
+        : installed;
+
+    /// <summary>
+    /// The app's name without a trailing installed version. Some apps register
+    /// their name with the version in it ("LM Studio 0.4.28+2"), which read as the
+    /// new version once the update finished.
+    /// </summary>
+    public static string CleanName(string name, string installedVersion)
+    {
+        var suffix = " " + installedVersion;
+        return installedVersion.Length > 0 && name.Length > suffix.Length
+               && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+            ? name[..^suffix.Length].TrimEnd()
+            : name;
+    }
+
+    [GeneratedRegex(@"^\s*Installer failed with exit code:?\s*(-?\d+)\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex InstallerExitPattern();
 
     [GeneratedRegex(@"\x1B\[[0-9;?]*[ -/]*[@-~]")]
     private static partial Regex AnsiPattern();

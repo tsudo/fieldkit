@@ -5,6 +5,27 @@ All notable changes to FieldKit are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 2.2.0
+
+### Fixed
+
+- FieldKit could crash on exit after a long session. Its native DLLs were unpacked to `%TEMP%\.net\FieldKit`, and Storage Sense or another temp cleaner could delete one before FieldKit loaded it. A release now restarts itself once at launch so the DLLs unpack to `C:\FieldKit\.runtime`, which only administrators can change. There is no second elevation prompt. Older 2.2 unpack folders in `C:\FieldKit\.runtime` are removed at startup when no running program holds them. Folders left in `%TEMP%\.net\FieldKit` by 2.1 and earlier are not touched: an elevated delete there could be redirected by a junction, and Clear temporary files leaves `.net` alone too.
+- Clear temporary files leaves `%TEMP%\.net` alone, and no longer deletes part of a folder: a folder is removed only when nothing holds any file in it.
+- The session log now records the version, elevation, account, kit folder and where the runtime files came from, then one line per update job with the path of its log. It ends with "FieldKit closed normally", so a log without that line marks a crash or forced close. Before, a session that only ran updates left an empty log.
+- Apps installed for one account only (winget code 0x8A15007D) are now updated as the signed-in user without administrator rights, through a one-off scheduled task that is deleted afterwards. Its output comes back over a named pipe, so the elevated FieldKit never reads or deletes files in a folder the account can change. This works when FieldKit runs as the account signed in at the desktop.
+- winget code 0x8A15008E now says to uninstall the app and install the new version, instead of showing the raw code.
+- A failed installer's exit code is shown in the result.
+- An app update that fails twice for the same version is marked "Needs manual install". Update all leaves it out; ticking it runs it again. A failure that depends on the moment (the app was running, the run was stopped) is not counted.
+- A portable app whose exe is running (winget prints only "Access is denied.") now says to close the app, instead of "winget returned 0x00000001".
+- Run summaries log only failed rows as ERROR. The rest of the summary is INFO.
+- App names no longer carry the old version ("LM Studio 0.4.28+2: Updated"), and successful updates show the version change.
+- A version winget can only bound ("< 8.0.0") shows as "unknown (older than 8.0.0)".
+- The results of an update run list each update the check found that was not selected.
+
+### Changed
+
+- Install apps is one list grouped by what each app is for. Each row shows whether it is an essential, a technician tool or one of Keith's picks. **Select essentials** and **Select technician tools** tick those sets. Apps installed from the vendor's site are listed together at the end. The collapsible Keith's picks section is gone, and filtering or collapsing no longer clears ticks.
+
 ## [2.1.0] - 2026-11-18
 
 - Install apps separates the four main choices, technician tools and optional picks. Arq's official installer is available under Keith's picks.

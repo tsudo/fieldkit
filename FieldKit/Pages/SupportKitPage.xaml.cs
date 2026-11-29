@@ -212,7 +212,7 @@ public partial class SupportKitPage : UserControl, IPage
             var summary = new RunSummary("Support kit", "Support kit build", started, DateTime.Now,
                 success, 0, error, skipped, false, _cts.IsCancellationRequested, false,
                 null, null, _logger.LogFilePath, items);
-            _logger.LogLines(summary.ToLogText(), summary.Tone == "Ok" ? "OK" : "WARN");
+            _logger.LogSummary(summary);
             RunHistory.Save(summary, _logger);
 
             _cts.Dispose();

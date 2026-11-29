@@ -44,7 +44,8 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
             Clean(sharedTemp, includeDirectories: false, dryRun, cutoff, counts, ct);
 
             Log($"{(dryRun ? "Would remove" : "Removed")} {counts.Removed} item(s). Left alone: {counts.Recent} newer than 24 hours, " +
-                $"{counts.InUse} in use, {counts.Links} link(s), {counts.SharedFolders} folder(s) that other accounts can write to.", "INFO");
+                $"{counts.InUse} in use, {counts.Links} link(s), {counts.SharedFolders} folder(s) that other accounts can write to, " +
+                $"{counts.Protected} .NET runtime folder(s).", "INFO");
 
             return Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders);
         }, ct);
@@ -52,7 +53,49 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
 
     private sealed class Counts
     {
-        public int Removed, InUse, Recent, Links, SharedFolders;
+        public int Removed, InUse, Recent, Links, SharedFolders, Protected;
+    }
+
+    /// <summary>
+    /// %TEMP%\.net is where single-file .NET apps, FieldKit 2.1 and earlier among
+    /// them, unpack their native DLLs. Deleting from it under a running app makes
+    /// that app crash when it next needs a DLL, so it is never cleaned here.
+    /// FieldKit removes its own stale copies at startup instead.
+    /// </summary>
+    internal static bool IsProtectedEntry(string entry) =>
+        Path.GetFileName(entry.TrimEnd(Path.DirectorySeparatorChar)).Equals(".net", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when every file under the folder can be opened for exclusive write,
+    /// so nothing (including a DLL loaded by a running program) holds it. A
+    /// recursive delete of a folder that fails this would remove the free files,
+    /// stop at the first held one, and leave the owner with a half-deleted folder.
+    /// A link anywhere in the tree also returns false.
+    /// </summary>
+    internal static bool TreeIsFree(string directory)
+    {
+        var pending = new Stack<string>();
+        pending.Push(directory);
+        try
+        {
+            while (pending.Count > 0)
+            {
+                var dir = pending.Pop();
+                foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+                {
+                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+                    if (entry is DirectoryInfo) { pending.Push(entry.FullName); continue; }
+                    if (entry.Attributes.HasFlag(FileAttributes.ReadOnly)) return false;
+                    using var probe = new FileStream(entry.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Unreadable subfolder or a file in use: not free, so leave the tree.
+            return false;
+        }
+        return true;
     }
 
     private static void Clean(string root, bool includeDirectories, bool dryRun, DateTime cutoff, Counts counts, CancellationToken ct)
@@ -74,6 +117,11 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                 }
 
                 var isDirectory = attrs.HasFlag(FileAttributes.Directory);
+                if (isDirectory && IsProtectedEntry(entry))
+                {
+                    counts.Protected++;
+                    continue;
+                }
                 // A folder whose own ACL lets someone else write gets the same
                 // treatment as the shared temp, wherever it sits.
                 if (isDirectory && (!includeDirectories || !Services.AppPaths.IsWritableOnlyByThisAccount(entry)))
@@ -97,6 +145,11 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
 
                 if (isDirectory)
                 {
+                    if (!TreeIsFree(entry))
+                    {
+                        counts.InUse++;
+                        continue;
+                    }
                     Directory.Delete(entry, recursive: true);
                 }
                 else

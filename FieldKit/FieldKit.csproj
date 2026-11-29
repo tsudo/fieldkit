@@ -17,7 +17,10 @@
     <ApplicationIcon>fieldkit.ico</ApplicationIcon>
     <AssemblyName>FieldKit</AssemblyName>
     <RootNamespace>FieldKit</RootNamespace>
-    <Version>2.1.0</Version>
+    <!-- Program.Main restarts a release once so native DLLs unpack under the kit
+         folder (Services/RuntimeFolder.cs) before the WPF App starts. -->
+    <StartupObject>FieldKit.Program</StartupObject>
+    <Version>2.2.0</Version>
     <Authors>Keith S. Crawford</Authors>
     <Product>FieldKit</Product>
     <Description>Portable Windows maintenance in a single exe. No installer, no bloat, no telemetry.</Description>

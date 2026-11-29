@@ -5,6 +5,8 @@ public sealed class UpdateScan
     internal IReadOnlyList<WindowsPackage> WindowsPackages { get; set; } = [];
     public IReadOnlyList<string> WindowsTitles => WindowsPackages.Select(p => p.Title).ToList();
     public IReadOnlyList<WingetUpgrade> Apps { get; internal set; } = [];
+    /// <summary>Package IDs whose offered version failed on the last two runs, with the last result.</summary>
+    public IReadOnlyDictionary<string, string> RepeatFailures { get; internal set; } = new Dictionary<string, string>();
     public string? WindowsProblem { get; internal set; }
     public string? AppsProblem { get; internal set; }
     public string? HistoryProblem { get; internal set; }
@@ -21,6 +23,7 @@ public sealed class UpdateService(Logger logger)
     public async Task<UpdateScan> ScanAsync(bool windows, bool apps, CancellationToken ct)
     {
         using var log = logger.CreateUpdateLog();
+        logger.LogJob("Check for updates", "started", log.LogFilePath);
         var started = DateTime.Now;
         var scan = new UpdateScan();
         var items = new List<RunItem>();
@@ -47,9 +50,22 @@ public sealed class UpdateService(Logger logger)
                 log.Log("Checking winget for app updates...");
                 var (found, problem) = await new WingetService(log).ListUpgradesAsync(ct);
                 scan.Apps = found.Where(app => !preferences.IsSkipped(app.Id))
-                    .DistinctBy(app => app.Id, StringComparer.OrdinalIgnoreCase).ToList();
+                    .DistinctBy(app => app.Id, StringComparer.OrdinalIgnoreCase)
+                    .Select(app => app with { Name = WingetService.CleanName(app.Name, app.InstalledVersion) })
+                    .ToList();
                 scan.AppsProblem = problem;
-                foreach (var app in scan.Apps) log.Log($"Pending app update: {app.Id} {app.InstalledVersion} → {app.AvailableVersion}");
+                var failures = UpdateFailures.Load(log);
+                var repeated = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var app in scan.Apps)
+                {
+                    log.Log($"Pending app update: {app.Id} {WingetService.FormatInstalledVersion(app.InstalledVersion)} → {app.AvailableVersion}");
+                    if (failures.Repeated(app.Id, app.AvailableVersion) is { } entry)
+                    {
+                        repeated[app.Id] = entry.LastMessage;
+                        log.Log($"  {app.Id} {app.AvailableVersion} has failed {entry.Count} times. Last result: {entry.LastMessage}", "WARN");
+                    }
+                }
+                scan.RepeatFailures = repeated;
             }
             catch (Exception ex) when (ex is not OperationCanceledException) { scan.AppsProblem = ex.Message; }
         }
@@ -83,6 +99,7 @@ public sealed class UpdateService(Logger logger)
         CancellationToken ct, bool includeApps = false)
     {
         using var log = logger.CreateUpdateLog();
+        logger.LogJob("Install updates", "started", log.LogFilePath);
         var started = DateTime.Now;
         var items = new List<RunItem>();
         bool reboot = scan.RestartPending, stopped = false;
@@ -113,33 +130,56 @@ public sealed class UpdateService(Logger logger)
                     }
                 }
             }
+            else if (scan.WindowsPackages.Count > 0)
+            {
+                Record(new(WindowsSource, "Skipped", $"Not selected: {scan.WindowsPackages.Count} Windows update(s) left for later."));
+            }
             if (includeApps || appIds.Count > 0)
             {
                 if (scan.AppsProblem is not null) Record(new(AppsSource, "Error", scan.AppsProblem));
                 else if (appIds.Count == 0) Record(new(AppsSource, "Success", "No eligible app updates."));
                 var preferences = UpdatePreferences.Load();
+                var failures = UpdateFailures.Load(log);
                 var winget = new WingetService(log);
-                foreach (var app in SelectApps(scan.Apps, appIds))
+                try
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (preferences.IsSkipped(app.Id))
+                    foreach (var app in SelectApps(scan.Apps, appIds))
                     {
-                        Record(new(app.Name, "Skipped", $"{app.Id} is excluded in config.json."));
-                        continue;
-                    }
-                    try
-                    {
-                        log.Log($"Upgrading {app.Name} [{app.Id}]");
-                        var outcome = await winget.UpgradeAsync(app.Id, ct);
-                        reboot |= outcome.Message.Contains("Restart", StringComparison.Ordinal);
-                        Record(new(app.Name, outcome.Succeeded ? "Success" : "Error", outcome.Message));
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        Record(new(app.Name, "Error", ex.Message));
+                        ct.ThrowIfCancellationRequested();
+                        if (preferences.IsSkipped(app.Id))
+                        {
+                            Record(new(app.Name, "Skipped", $"{app.Id} is excluded in config.json."));
+                            continue;
+                        }
+                        // "Update all" leaves out what keeps failing; picking it by hand still runs it.
+                        if (includeApps && scan.RepeatFailures.TryGetValue(app.Id, out var last))
+                        {
+                            Record(new(app.Name, "Skipped",
+                                $"Failed {UpdateFailures.RepeatThreshold} times for version {app.AvailableVersion}: {last} Install it manually, or select it to try again."));
+                            continue;
+                        }
+                        try
+                        {
+                            log.Log($"Upgrading {app.Name} [{app.Id}] {WingetService.FormatInstalledVersion(app.InstalledVersion)} → {app.AvailableVersion}");
+                            var outcome = await winget.UpgradeAsync(app.Id, ct);
+                            failures.Record(app.Id, app.AvailableVersion, outcome);
+                            failures.Save(log); // Each result is kept even if the run ends abruptly.
+                            reboot |= outcome.Message.Contains("Restart", StringComparison.Ordinal);
+                            var message = outcome.Succeeded && outcome.Message.StartsWith("Updated", StringComparison.Ordinal)
+                                ? $"{outcome.Message}: {WingetService.FormatInstalledVersion(app.InstalledVersion)} → {app.AvailableVersion}"
+                                : outcome.Message;
+                            Record(new(app.Name, outcome.Succeeded ? "Success" : "Error", message));
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            Record(new(app.Name, "Error", ex.Message));
+                        }
                     }
                 }
+                finally { failures.Save(log); }
             }
+            foreach (var app in NotRequested(scan.Apps, appIds, includeApps))
+                Record(new(app.Name, "Skipped", $"Not selected: {app.Id} {WingetService.FormatInstalledVersion(app.InstalledVersion)} → {app.AvailableVersion}"));
         }
         catch (OperationCanceledException)
         {
@@ -159,6 +199,15 @@ public sealed class UpdateService(Logger logger)
         return selected;
     }
 
+    /// <summary>App updates the check found that this run was not asked to install.</summary>
+    internal static IReadOnlyList<WingetUpgrade> NotRequested(IReadOnlyList<WingetUpgrade> found,
+        IReadOnlyCollection<string> requested, bool includeAll)
+    {
+        if (includeAll) return [];
+        var ids = requested.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return found.Where(app => !ids.Contains(app.Id)).ToList();
+    }
+
     private static FileStream AcquireLease()
     {
         if (AppPaths.IsTemporaryRoot)
@@ -174,14 +223,22 @@ public sealed class UpdateService(Logger logger)
         }
     }
 
-    private static RunSummary Finish(string title, DateTime started, IReadOnlyList<RunItem> items,
+    private RunSummary Finish(string title, DateTime started, IReadOnlyList<RunItem> items,
+        bool preview, bool stopped, bool reboot, Logger log)
+    {
+        var result = FinishRun(title, started, items, preview, stopped, reboot, log);
+        logger.LogJob(title, $"finished: {result.CountsText}", log.LogFilePath);
+        return result;
+    }
+
+    private static RunSummary FinishRun(string title, DateTime started, IReadOnlyList<RunItem> items,
         bool preview, bool stopped, bool reboot, Logger log)
     {
         var summary = new RunSummary("Updates", title, started, DateTime.Now,
             items.Count(i => i.State == "Success"), items.Count(i => i.State == "Warning"),
             items.Count(i => i.State == "Error"), items.Count(i => i.State == "Skipped"),
             preview, stopped, reboot, null, null, log.LogFilePath, items);
-        log.LogLines(summary.ToLogText(), summary.Error > 0 ? "ERROR" : "INFO");
+        log.LogSummary(summary);
         if (log.WriteFailed)
             summary = WithHistoryError(summary, $"Could not write the full update log to {log.LogFilePath}.");
         if (!RunHistory.Save(summary, log))

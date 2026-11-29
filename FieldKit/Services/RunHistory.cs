@@ -43,22 +43,39 @@ public sealed record RunSummary(
     [JsonIgnore]
     public string Tone => Error > 0 ? "Error" : Warning > 0 || Stopped ? "Warn" : "Ok";
 
-    public string ToLogText()
+    public string ToLogText() => string.Concat(ToLogLines().Select(line => line.Text + Environment.NewLine));
+
+    /// <summary>
+    /// The summary block with a level per line. Only the rows that failed or need
+    /// checking carry ERROR or WARN, so filtering a log by level finds them and
+    /// not the "Started:" and "Elapsed:" lines around them.
+    /// </summary>
+    public IReadOnlyList<(string Text, string Level)> ToLogLines()
     {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"{Title}: {(Stopped ? "stopped early" : Preview ? "preview complete" : "complete")}");
-        sb.AppendLine($"  Started:   {Started:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine($"  Finished:  {Finished:yyyy-MM-dd HH:mm:ss}");
-        sb.AppendLine($"  Elapsed:   {RowViewModel.FormatClock(Duration)}");
-        sb.AppendLine($"  Result:    {CountsText}");
+        var lines = new List<(string, string)>
+        {
+            ($"{Title}: {(Stopped ? "stopped early" : Preview ? "preview complete" : "complete")}", "INFO"),
+            ($"  Started:   {Started:yyyy-MM-dd HH:mm:ss}", "INFO"),
+            ($"  Finished:  {Finished:yyyy-MM-dd HH:mm:ss}", "INFO"),
+            ($"  Elapsed:   {RowViewModel.FormatClock(Duration)}", "INFO"),
+            ($"  Result:    {CountsText}", "INFO")
+        };
         foreach (var item in Items)
-            sb.AppendLine($"    - {item.Name}: {item.State} - {item.Summary}");
+            lines.Add(($"    - {item.Name}: {item.State} - {item.Summary}", LevelFor(item.State)));
         if (FreeGbBefore is { } before && FreeGbAfter is { } after)
-            sb.AppendLine($"  System drive: {before:F2} GB -> {after:F2} GB ({after - before:+0.00;-0.00;0.00} GB)");
+            lines.Add(($"  System drive: {before:F2} GB -> {after:F2} GB ({after - before:+0.00;-0.00;0.00} GB)", "INFO"));
         if (RebootRecommended)
-            sb.AppendLine("  Restart the PC before relying on repair results.");
-        return sb.ToString();
+            lines.Add(("  Restart the PC before relying on repair results.", "WARN"));
+        return lines;
     }
+
+    internal static string LevelFor(string state) => state switch
+    {
+        "Error" => "ERROR",
+        "Warning" => "WARN",
+        "Success" => "OK",
+        _ => "INFO"
+    };
 }
 
 public static class RunHistory

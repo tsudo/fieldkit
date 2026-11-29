@@ -12,9 +12,7 @@ public partial class AppsPage : UserControl, IPage
         public string Id => app.Id;
         public string Note => app.Note;
         public string Group => app.Group;
-        public bool Essential => app.Bundles.Contains("essentials");
-        public bool Technician => app.Bundles.Contains("technician");
-        public bool Optional => app.Bundles.Contains("picks");
+        public bool InBundle(string key) => app.Bundles.Contains(key, StringComparer.OrdinalIgnoreCase);
         public bool? Installed { get; private set; }
 
         public void ApplyInventory(bool? installed)
@@ -38,7 +36,7 @@ public partial class AppsPage : UserControl, IPage
     private readonly WingetService _winget;
     private readonly AppCatalog _catalog = AppCatalog.Load();
     private readonly List<AppRow> _rows;
-    private readonly List<GroupViewModel> _pickGroups;
+    private readonly List<GroupViewModel> _groups;
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private CancellationTokenSource? _cts;
     private bool _scanned;
@@ -50,13 +48,13 @@ public partial class AppsPage : UserControl, IPage
         InitializeComponent();
         _logger = logger;
         _winget = new WingetService(logger);
-        _rows = _catalog.Apps.Select(app => new AppRow(app) { CanSelect = false }).ToList();
-        _pickGroups = _rows.Where(row => row.Optional).GroupBy(row => row.Group)
-            .Select(group => new GroupViewModel(group.Key, group)).ToList();
+        // One list, grouped by what each app is for, in catalog order. The set an
+        // app belongs to (essential, technician tool, pick) is shown on its row
+        // rather than as a section of its own.
+        _rows = _catalog.Apps.Select(app => new AppRow(app) { CanSelect = false, Meta = BundleLabel(app) }).ToList();
+        _groups = _rows.GroupBy(row => row.Group).Select(group => new GroupViewModel(group.Key, group)).ToList();
         foreach (var row in _rows) row.SelectionChanged += UpdateActionButton;
-        EssentialsList.ItemsSource = _rows.Where(row => row.Essential);
-        TechnicianList.ItemsSource = _rows.Where(row => row.Technician);
-        PicksList.ItemsSource = _pickGroups;
+        GroupList.ItemsSource = _groups;
         ApplyFilter();
 
         _clock.Tick += (_, _) =>
@@ -114,9 +112,38 @@ public partial class AppsPage : UserControl, IPage
         foreach (var row in _rows) row.IsSelected = false;
     }
 
-    private void Picks_Collapsed(object sender, RoutedEventArgs e)
+    /// <summary>The tag on an app's row naming the sets it belongs to, from the catalog's bundle keys.</summary>
+    internal static string BundleLabel(CatalogApp app)
     {
-        foreach (var row in _rows.Where(row => row.Optional)) row.IsSelected = false;
+        var labels = app.Bundles.Select(key => key.ToLowerInvariant() switch
+        {
+            "essentials" => "Essential",
+            "technician" => "Technician tool",
+            "picks" => "Keith's pick",
+            _ => key
+        });
+        return string.Join(" · ", labels);
+    }
+
+    /// <summary>
+    /// Ticks every app in a set that can be installed. Installed apps are left
+    /// as they are, and ticks on other apps are kept, so the sets combine.
+    /// </summary>
+    private void SelectBundle_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string key }) return;
+        var members = _rows.Where(row => row.InBundle(key)).ToList();
+        var ticked = 0;
+        foreach (var row in members.Where(row => row.CanSelect && !row.IsSelected))
+        {
+            row.IsSelected = true;
+            ticked++;
+        }
+        var installed = members.Count(row => row.Installed == true);
+        var name = _catalog.Bundles.FirstOrDefault(b => b.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.Name ?? key;
+        StatusText.Text = ticked > 0
+            ? $"{name}: ticked {ticked}{(installed > 0 ? $", {installed} already installed" : "")}"
+            : installed == members.Count ? $"{name}: all already installed" : $"{name}: nothing more to tick";
     }
 
     private void Search_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
@@ -125,18 +152,17 @@ public partial class AppsPage : UserControl, IPage
     {
         var term = SearchBox.Text.Trim();
         bool Matches(string text) => text.Contains(term, StringComparison.OrdinalIgnoreCase);
-        foreach (var row in _rows)
-        {
-            row.IsVisible = Matches(row.Name) || Matches(row.Id);
-            if (!row.IsVisible) row.IsSelected = false;
-        }
-        foreach (var group in _pickGroups) group.IsVisible = group.Rows.Any(row => row.IsVisible);
+        // Hiding a row by the filter keeps its tick: the Install button counts
+        // every ticked app, and nothing is silently dropped from the selection.
+        foreach (var row in _rows) row.IsVisible = Matches(row.Name) || Matches(row.Id) || Matches(row.Group);
+        foreach (var group in _groups) group.IsVisible = group.Rows.Any(row => row.IsVisible);
 
-        var links = _catalog.Links.Where(link => Matches(link.Name)).ToList();
-        FeaturedLinks.ItemsSource = links.Where(link => link.Featured);
-        LinkList.ItemsSource = links.Where(link => !link.Featured);
-        if (term.Length > 0 && (_pickGroups.Any(group => group.IsVisible) || links.Any(link => !link.Featured)))
-            Picks.IsExpanded = true;
+        var links = _catalog.Links.Where(link => Matches(link.Name) || Matches(link.Note))
+            .OrderByDescending(link => link.Featured).ToList();
+        LinkList.ItemsSource = links;
+        LinkSection.Visibility = links.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoMatchText.Visibility = links.Count == 0 && !_groups.Any(group => group.IsVisible)
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateActionButton()
@@ -144,10 +170,13 @@ public partial class AppsPage : UserControl, IPage
         var idle = _cts is null && !_scanning && !RunLock.IsBusy;
         foreach (var row in _rows) row.CanSelect = idle && _scanned && row.Installed == false;
         var count = _rows.Count(row => row.IsSelected);
+        var hidden = _rows.Count(row => row.IsSelected && !row.IsVisible);
         ActionButton.Content = count == 0 ? "Install selected" : $"Install {count}";
+        ActionButton.ToolTip = hidden > 0 ? $"{hidden} of the ticked apps are hidden by the filter" : null;
         ActionButton.IsEnabled = idle && _scanned && count > 0;
         RescanButton.IsEnabled = idle;
         ClearButton.IsEnabled = idle && count > 0;
+        EssentialsButton.IsEnabled = TechnicianButton.IsEnabled = idle && _scanned;
     }
 
     private void Rescan_Click(object sender, RoutedEventArgs e) => _ = ScanAsync();
@@ -261,7 +290,7 @@ public partial class AppsPage : UserControl, IPage
             var summary = new RunSummary("Apps", "App installation", started, DateTime.Now,
                 success, 0, error, skipped, false, _cts.IsCancellationRequested, reboot,
                 null, null, _logger.LogFilePath, items);
-            _logger.LogLines(summary.ToLogText(), summary.Tone == "Ok" ? "OK" : "WARN");
+            _logger.LogSummary(summary);
             RunHistory.Save(summary, _logger);
 
             _cts.Dispose();
@@ -286,7 +315,6 @@ public partial class AppsPage : UserControl, IPage
         StopButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
         StopButton.IsEnabled = true;
         SearchBox.IsEnabled = !running;
-        Picks.IsEnabled = !running;
 
         if (running) _clock.Start(); else _clock.Stop();
         UpdateActionButton();

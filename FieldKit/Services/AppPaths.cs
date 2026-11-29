@@ -227,6 +227,33 @@ public static class AppPaths
     }
 
     /// <summary>
+    /// Whether only Administrators and SYSTEM can change a folder: not a link,
+    /// owned by one of them, and nobody else granted more than read and execute.
+    /// Stricter than <see cref="IsWritableOnlyByThisAccount"/>, which also allows
+    /// this account and so cannot tell an elevated FieldKit from a non-elevated
+    /// program running as the same person. Use this for folders that hold DLLs
+    /// or that FieldKit deletes trees from without a further check.
+    /// </summary>
+    public static bool IsAdminOnly(string directory)
+    {
+        try
+        {
+            var info = new DirectoryInfo(directory);
+            if (!info.Exists || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+            var security = info.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            var owner = security.GetOwner(typeof(SecurityIdentifier));
+            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            if (owner is not SecurityIdentifier sid || !(sid.Equals(administrators) || sid.Equals(system))) return false;
+            return OnlyTheseCanWrite(security, alsoAllowed: null);
+        }
+        catch (Exception ex) when (IsFileSystemOrSecurityFailure(ex))
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// True for a symlink or junction. Also true when the attributes cannot be
     /// read, so callers that are about to delete treat "unknown" as "do not touch".
     /// </summary>

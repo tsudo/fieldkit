@@ -57,9 +57,11 @@ Choose cleanup and troubleshooting steps as needed. Preview the selection before
 
 ## Install apps
 
-Choose Firefox, Bitwarden, 7-Zip or VLC individually. The Firefox extension link opens uBlock Origin. **Technician tools** holds Everything and Notepad++. Expand **Keith's picks** for Mullvad VPN, Obsidian, Proton Drive, 1Password, Yubico Authenticator, SumatraPDF, Backblaze, and the official Arq Windows installer. With Arq, create a backup plan and choose its destination after installation.
+One list, grouped by what each app is for: browser, passwords and sign-in, privacy and network, notes, cloud storage, utilities. Each row says which set it belongs to. The essentials are Firefox, Bitwarden, 7-Zip and VLC. The technician tools are Everything and Notepad++. Keith's picks are Mullvad VPN, Obsidian, Proton Drive, 1Password, Yubico Authenticator and SumatraPDF. **Select essentials** and **Select technician tools** tick a whole set; tick or untick any row after that.
 
-- Select the apps you want to install and confirm the list.
+**Install from the vendor's site** lists what winget can't install: the uBlock Origin extension for Firefox, Backblaze, and the official Arq Windows installer. With Arq, create a backup plan and choose its destination after installation.
+
+- Tick the apps you want to install and confirm the list. Filtering the list hides rows but keeps their ticks; the Install button counts every ticked app.
 - Nothing installs until you press the button and confirm the list. winget is told to accept each package's licence and source agreements
 - If winget can't say what is installed, apps show "Not checked" instead of being treated as missing
 - Each app is installed by exact winget ID from the community `winget` source, one at a time, with its own result
@@ -86,7 +88,11 @@ Every maintenance run, app install and kit build is listed with its result, dura
 
 Logs are written to `C:\FieldKit\Logs\FieldKit-YYYYMMDD-HHMMSS.log`. If the system drive root is not writable, FieldKit uses `%ProgramData%\FieldKit`.
 
-Update checks and installations each write a log and a JSON summary to the Logs folder. Runs from the CLI appear in the same history as GUI runs.
+Each session log opens with the FieldKit version, whether it is elevated, the account, the kit folder and where its runtime files came from, and ends with `FieldKit closed normally`. A log without that last line ended in a crash or a forced close.
+
+Update checks and installations each write a log and a JSON summary to the Logs folder, and the session log names that file. Runs from the CLI appear in the same history as GUI runs. An app update that fails twice for the same version is marked **Needs manual install**; the count is kept in `update-failures.json` in the kit folder.
+
+FieldKit is one exe. At launch a release restarts itself once, without a second elevation prompt, so .NET unpacks its native DLLs to `C:\FieldKit\.runtime` instead of `%TEMP%\.net`, where temp cleaners can delete them mid-session.
 
 ## Machine preferences
 
@@ -111,6 +117,7 @@ Some Windows maintenance operations are best-effort. Microsoft does not expose o
 - Store updates depend on a management interface that isn't present on every system.
 - Office updates only work for Click-to-Run installs.
 - `winget` must already be installed (App Installer). It is a per-user app, so if a different administrator account approved the elevation prompt, FieldKit may not find it. FieldKit shows a notice when it is running as a different account from the one signed in.
+- winget won't update an app installed for one account only while it runs as administrator. FieldKit retries those updates as the signed-in user through a one-off scheduled task, deleted when it finishes. That needs FieldKit to be running as the account signed in at the desktop, and the account to hold the "Log on as a batch job" right, which administrators have by default.
 - "Silent" installers sometimes still show their own prompts.
 - The list of available updates is read from winget's English text output. On a non-English Windows it may come back empty; FieldKit reports a mismatch when it can detect one.
 - Per-user steps act on the account FieldKit runs as. If someone else's administrator account approved the elevation prompt, that means their temp files, Recycle Bin and Storage Sense, and FieldKit says so.
