@@ -113,7 +113,7 @@ public sealed class RunEngine
             freeBefore, TryGetSystemDriveFreeGb(),
             _logger.LogFilePath, items);
 
-        _logger.LogLines(summary.ToLogText(), summary.Tone == "Ok" ? "OK" : "WARN");
+        _logger.LogSummary(summary);
         RunHistory.Save(summary, _logger);
         return summary;
     }

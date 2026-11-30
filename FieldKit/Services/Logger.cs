@@ -89,6 +89,35 @@ public class Logger : IDisposable
             Log(line, level);
     }
 
+    public void LogSummary(RunSummary summary)
+    {
+        foreach (var (text, level) in summary.ToLogLines())
+            Log(text, level);
+    }
+
+    /// <summary>
+    /// The first lines of a session log. A session that only runs updates writes
+    /// everything else to per-run logs, so without these the session log stayed
+    /// empty and a crashed session left no trace of having run.
+    /// </summary>
+    public void LogSessionStart()
+    {
+        Log($"FieldKit {SystemInfo.GetDisplayVersion()} started. Process {Environment.ProcessId}, {Environment.ProcessPath}.");
+        Log($"Windows {Environment.OSVersion.Version}; elevated: {(SystemInfo.IsRunningAsAdministrator() ? "yes" : "no")}.");
+        var current = $"{Environment.UserDomainName}\\{Environment.UserName}";
+        var interactive = Shell.GetInteractiveUser() ?? "unknown";
+        Log($"Running as {current}; signed in at the desktop: {interactive}.");
+        Log($"Kit folder: {AppPaths.Root}{(AppPaths.IsTemporaryRoot ? " (temporary for this session)" : "")}.");
+        if (RuntimeFolder.Description.Length > 0) Log(RuntimeFolder.Description);
+    }
+
+    /// <summary>Marks a clean exit. A session log without this line ended in a crash or a forced close.</summary>
+    public void LogSessionEnd() => Log("FieldKit closed normally.");
+
+    /// <summary>One line in the session log pointing at a job's own log.</summary>
+    public void LogJob(string title, string state, string logFile) =>
+        Log($"{title} {state}. Log: {logFile}");
+
     public void Dispose()
     {
         lock (_lock)

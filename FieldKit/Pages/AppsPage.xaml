@@ -28,11 +28,16 @@
 
         <StackPanel Grid.Row="0">
             <TextBlock Text="Install apps" Style="{StaticResource Fk.PageTitle}"/>
-            <TextBlock Text="Choose software to install on this PC."
-                       Style="{StaticResource Fk.PageSubtitle}"/>
+            <TextBlock Text="Tick the apps to install, or tick a whole set with the buttons below. Apps already on this PC are marked Installed."
+                       Style="{StaticResource Fk.PageSubtitle}" TextWrapping="Wrap"/>
         </StackPanel>
 
         <DockPanel Grid.Row="1" LastChildFill="False">
+            <Button x:Name="EssentialsButton" Content="Select essentials" Style="{StaticResource Fk.Button}"
+                    ToolTip="Tick the essentials that are not installed yet" Click="SelectBundle_Click" Tag="essentials"/>
+            <Button x:Name="TechnicianButton" Content="Select technician tools" Style="{StaticResource Fk.Button}"
+                    Margin="8,0,0,0" ToolTip="Tick the technician tools that are not installed yet"
+                    Click="SelectBundle_Click" Tag="technician"/>
             <TextBox x:Name="SearchBox" DockPanel.Dock="Right" Width="190" VerticalAlignment="Center"
                      ToolTip="Filter the list by name" TextChanged="Search_TextChanged"/>
             <TextBlock DockPanel.Dock="Right" Text="Filter" Style="{StaticResource Fk.Secondary}"
@@ -46,18 +51,15 @@
 
         <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" Focusable="False" Margin="0,2,0,0">
             <StackPanel Margin="0,0,10,0">
-                <TextBlock Text="Essentials" Style="{StaticResource Fk.GroupLabel}"/>
-                <ItemsControl x:Name="EssentialsList" ItemTemplate="{StaticResource Fk.RowTemplate}"/>
-                <ItemsControl x:Name="FeaturedLinks" Margin="0,6,0,4" ItemTemplate="{StaticResource CatalogLinkTemplate}"/>
-                <TextBlock Text="Technician tools" Style="{StaticResource Fk.GroupLabel}"/>
-                <ItemsControl x:Name="TechnicianList" ItemTemplate="{StaticResource Fk.RowTemplate}"/>
-                <Expander x:Name="Picks" Header="Keith's picks" IsExpanded="False" Collapsed="Picks_Collapsed"
-                          Margin="0,10,0,4" Foreground="{StaticResource Fk.Text.Primary}">
-                    <StackPanel>
-                        <ItemsControl x:Name="PicksList" ItemTemplate="{StaticResource Fk.GroupTemplate}"/>
-                        <ItemsControl x:Name="LinkList" ItemTemplate="{StaticResource CatalogLinkTemplate}"/>
-                    </StackPanel>
-                </Expander>
+                <ItemsControl x:Name="GroupList" ItemTemplate="{StaticResource Fk.GroupTemplate}" Focusable="False"/>
+                <TextBlock x:Name="NoMatchText" Text="No app matches the filter." Style="{StaticResource Fk.Secondary}"
+                           Margin="2,14,0,0" Visibility="Collapsed"/>
+                <StackPanel x:Name="LinkSection">
+                    <TextBlock Text="Install from the vendor's site" Style="{StaticResource Fk.GroupLabel}"/>
+                    <TextBlock Text="winget can't install these. The button opens the vendor's page in your browser."
+                               Style="{StaticResource Fk.Secondary}" Margin="2,0,0,4" TextWrapping="Wrap"/>
+                    <ItemsControl x:Name="LinkList" ItemTemplate="{StaticResource CatalogLinkTemplate}"/>
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
 

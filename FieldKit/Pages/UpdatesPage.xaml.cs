@@ -83,9 +83,19 @@ public partial class UpdatesPage : UserControl, IPage
         AppsStatus.Text = Describe(scan.Apps.Count, scan.AppsProblem);
         WindowsList.ItemsSource = scan.WindowsTitles;
         IncludeWindows.Visibility = scan.WindowsTitles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _apps = scan.Apps.Select(entry => new AppRow(entry)
+        _apps = scan.Apps.Select(entry =>
         {
-            Meta = $"{entry.InstalledVersion} → {entry.AvailableVersion}"
+            var row = new AppRow(entry)
+            {
+                Meta = $"{WingetService.FormatInstalledVersion(entry.InstalledVersion)} → {entry.AvailableVersion}"
+            };
+            if (scan.RepeatFailures.TryGetValue(entry.Id, out var last))
+            {
+                row.SetPill("Needs manual install", "Warn");
+                row.Detail = $"{entry.Id}. Failed {UpdateFailures.RepeatThreshold} times for version {entry.AvailableVersion}: {last} " +
+                             "Update all skips it; tick it to try again.";
+            }
+            return row;
         }).ToList();
         foreach (var row in _apps) row.SelectionChanged += UpdateButtons;
         AppList.ItemsSource = _apps;
@@ -133,13 +143,21 @@ public partial class UpdatesPage : UserControl, IPage
         bool all = sender == AllButton;
         bool windows = scan.WindowsTitles.Count > 0 && (all || IncludeWindows.IsChecked == true);
         var apps = _apps.Where(row => all || row.IsSelected).ToList();
-        if (!windows && apps.Count == 0) return;
+        // Update all leaves out repeat failures (UpdateService.ApplyAsync); say so up front.
+        var leftOut = all
+            ? scan.Apps.Where(app => scan.RepeatFailures.ContainsKey(app.Id)).Select(app => app.Name).ToList()
+            : [];
+        int appCount = apps.Count - leftOut.Count;
+        if (!windows && appCount == 0) return;
         var targets = new List<string>();
         if (windows) targets.Add($"{scan.WindowsTitles.Count} Windows update(s)");
-        if (apps.Count > 0) targets.Add($"{apps.Count} app update(s) via winget");
+        if (appCount > 0) targets.Add($"{appCount} app update(s) via winget");
         string details = string.Join(" and ", targets);
+        string skipped = leftOut.Count > 0
+            ? $"\n\nLeft out because they need a manual install: {string.Join(", ", leftOut)}. Tick one to try it again."
+            : "";
         if (MessageBox.Show(Window.GetWindow(this),
-            $"Install {details}?\n\nFieldKit accepts applicable licence terms. A restart may be needed.",
+            $"Install {details}?{skipped}\n\nFieldKit accepts applicable licence terms. A restart may be needed.",
             "Confirm updates", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
             != MessageBoxResult.Yes) return;
 

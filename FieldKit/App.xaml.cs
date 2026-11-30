@@ -34,6 +34,14 @@ public partial class App : Application
             }
 
             _logger = new Logger();
+            try { _logger.LogSessionStart(); }
+            catch (Exception ex) { _logger.Log($"Could not write the session header: {ex.Message}", "WARN"); }
+            var startupLogger = _logger;
+            _ = Task.Run(() =>
+            {
+                try { RuntimeFolder.RemoveStale(startupLogger); }
+                catch (Exception ex) { startupLogger.Log($"Could not tidy old runtime folders: {ex.Message}", "WARN"); }
+            });
             var tasks = new List<MaintenanceTask>
             {
                 new CreateRestorePointTask(),
@@ -136,6 +144,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _logger?.LogSessionEnd();
         _logger?.Dispose();
         base.OnExit(e);
     }
