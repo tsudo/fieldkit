@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using FieldKit.Pages;
 using FieldKit.Services;
@@ -237,6 +238,37 @@ public class FieldRunFixesTests
             Assert.False(RuntimeFolder.IsRunningImage(copy, out _));
         }
         finally { File.Delete(other); }
+    }
+
+    [Fact]
+    public void The_relaunch_refuses_a_path_through_a_junction()
+    {
+        var folder = NewFolder();
+        var real = Directory.CreateDirectory(Path.Combine(folder, "real")).FullName;
+        var link = Path.Combine(folder, "link");
+        var file = Path.Combine(real, "FieldKit.exe");
+        File.WriteAllText(file, "x");
+        try
+        {
+            using (var direct = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Assert.True(RuntimeFolder.PathIsDirect(direct, file, out var why), why);
+
+            using (var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{link}\" \"{real}\"")
+                       { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!)
+            {
+                mklink.WaitForExit();
+                Assert.Equal(0, mklink.ExitCode);
+            }
+
+            var viaLink = Path.Combine(link, "FieldKit.exe");
+            using var linked = File.OpenHandle(viaLink, FileMode.Open, FileAccess.Read, FileShare.Read);
+            Assert.False(RuntimeFolder.PathIsDirect(linked, viaLink, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link);
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     private static string NewFolder()

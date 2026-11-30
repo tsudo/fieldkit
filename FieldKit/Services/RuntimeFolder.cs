@@ -104,7 +104,7 @@ public static class RuntimeFolder
 
         using (image)
         {
-            if (!IsRunningImage(image, out var why))
+            if (!IsRunningImage(image, out var why) || !PathIsDirect(image, path, out why))
             {
                 Description = $"Runtime files: %TEMP%\\.net (relaunch skipped: {why}).";
                 return false;
@@ -153,6 +153,37 @@ public static class RuntimeFolder
         return true;
     }
 
+    /// <summary>
+    /// Whether <paramref name="path"/> reaches the locked file without passing
+    /// through a junction, symbolic link, mapped drive or short name. The lock
+    /// stops the file being renamed or replaced, but a link's target can still
+    /// be changed, and the child is started by path. When the path is the
+    /// file's own final path, every folder in it holds an open file and cannot
+    /// be renamed, so the path can only open the locked file.
+    /// </summary>
+    internal static bool PathIsDirect(SafeFileHandle locked, string path, out string reason)
+    {
+        var finalName = new StringBuilder(1024);
+        if (GetFinalPathNameByHandleW(locked, finalName, (uint)finalName.Capacity, VolumeNameDos) is 0 or > 1024)
+        {
+            reason = $"could not read the locked file's path (error {Marshal.GetLastPInvokeError()})";
+            return false;
+        }
+
+        var final = finalName.ToString();
+        if (final.StartsWith(@"\\?\", StringComparison.Ordinal) && !final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            final = final[4..];
+
+        if (!string.Equals(final, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+        {
+            reason = $"the program's path goes through a link or alias ({path} is {final})";
+            return false;
+        }
+        reason = "";
+        return true;
+    }
+
+    private const uint VolumeNameDos = 0x0;
     private const uint VolumeNameNt = 0x2;
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
