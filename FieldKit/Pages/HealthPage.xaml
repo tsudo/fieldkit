@@ -22,7 +22,10 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
                                     <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
-                                    <TextBlock Text="{Binding State}" Style="{StaticResource Fk.Secondary}" FontWeight="SemiBold"/>
+                                    <Border Tag="{Binding Tone}" Style="{StaticResource Fk.Pill}"
+                                            HorizontalAlignment="Left" Margin="0,4,0,4">
+                                        <TextBlock Text="{Binding State}" FontWeight="SemiBold"/>
+                                    </Border>
                                     <TextBlock Text="{Binding Detail}" Style="{StaticResource Fk.RowDetail}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <Button Grid.Column="1" Content="{Binding Action}" Margin="12,0,0,0"

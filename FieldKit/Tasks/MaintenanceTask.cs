@@ -33,6 +33,13 @@ public abstract class MaintenanceTask
     public bool IsAdvanced { get; }
     public bool RequiresInternet { get; }
     public bool MayRequireReboot { get; }
+
+    /// <summary>
+    /// Set when the step deletes something the user could still want back. The
+    /// page shows it and asks before a real run; a preview does not ask.
+    /// </summary>
+    public virtual string? Confirmation => null;
+
     public string? ContextInfo { get; protected set; }
     public Logger? Logger { get; set; }
 

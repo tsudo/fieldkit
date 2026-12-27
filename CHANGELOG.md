@@ -21,6 +21,9 @@ this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - App names no longer carry the old version ("LM Studio 0.4.28+2: Updated"), and successful updates show the version change.
 - A version winget can only bound ("< 8.0.0") shows as "unknown (older than 8.0.0)".
 - The results of an update run list each update the check found that was not selected.
+- Run asks before it empties the Recycle Bin, which cannot be undone. Preview does not ask.
+- Clear temporary files is marked "Check" and says how many old folders it left when other accounts may be able to write to them. Before, it said "Done" even when most of the old folders were still there.
+- PC health shows good results in green, things to look at in amber, and missing antivirus protection or a failing disk in red. Before, all of them were the same grey.
 
 ### Changed
 
