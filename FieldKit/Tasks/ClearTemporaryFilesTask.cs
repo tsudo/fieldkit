@@ -35,25 +35,29 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
             var userTempIsPrivate = Services.AppPaths.IsWritableOnlyByThisAccount(userTemp);
             if (!userTempIsPrivate)
                 Log($"Other accounts can write to {userTemp}, so only loose files are removed there.", "INFO");
-            Clean(userTemp, includeDirectories: userTempIsPrivate, dryRun, cutoff, counts, ct);
+            Clean(userTemp, includeDirectories: userTempIsPrivate, countSkippedOld: true, dryRun, cutoff, counts, ct);
 
             // C:\Windows\Temp is writable by every user. Deleting a folder tree there
             // by path can be redirected mid-walk by swapping a subfolder for a
             // junction, which would turn this into deleting an arbitrary folder as
             // administrator. So only loose files are removed here; folders are left.
-            Clean(sharedTemp, includeDirectories: false, dryRun, cutoff, counts, ct);
+            Clean(sharedTemp, includeDirectories: false, countSkippedOld: false, dryRun, cutoff, counts, ct);
 
             Log($"{(dryRun ? "Would remove" : "Removed")} {counts.Removed} item(s). Left alone: {counts.Recent} newer than 24 hours, " +
-                $"{counts.InUse} in use, {counts.Links} link(s), {counts.SharedFolders} folder(s) that other accounts can write to, " +
+                $"{counts.InUse} in use, {counts.Links} link(s), {counts.SharedFolders} folder(s) that other accounts can write to " +
+                $"({counts.SkippedOld} of them old and in this account's temp folder), " +
                 $"{counts.Protected} .NET runtime folder(s).", "INFO");
 
-            return Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders);
+            return Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders - counts.SkippedOld, counts.SkippedOld);
         }, ct);
     }
 
-    private sealed class Counts
+    internal sealed class Counts
     {
         public int Removed, InUse, Recent, Links, SharedFolders, Protected;
+
+        /// <summary>Those of SharedFolders the user would expect to be gone: in their own temp, nothing written inside since the cutoff.</summary>
+        public int SkippedOld;
     }
 
     /// <summary>
@@ -98,7 +102,7 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
         return true;
     }
 
-    private static void Clean(string root, bool includeDirectories, bool dryRun, DateTime cutoff, Counts counts, CancellationToken ct)
+    internal static void Clean(string root, bool includeDirectories, bool countSkippedOld, bool dryRun, DateTime cutoff, Counts counts, CancellationToken ct)
     {
         if (!Directory.Exists(root)) return;
 
@@ -127,6 +131,7 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                 if (isDirectory && (!includeDirectories || !Services.AppPaths.IsWritableOnlyByThisAccount(entry)))
                 {
                     counts.SharedFolders++;
+                    if (countSkippedOld && IsOldTree(entry, cutoff)) counts.SkippedOld++;
                     continue;
                 }
 
@@ -193,8 +198,29 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
         return newest;
     }
 
-    internal static TaskResult Summarize(bool dryRun, int removed, int inUse, int kept)
+    /// <summary>
+    /// True when nothing in the folder was written after the cutoff. A folder that
+    /// cannot be read is not called old: the count must not claim what it cannot see.
+    /// </summary>
+    internal static bool IsOldTree(string directory, DateTime cutoff)
     {
+        try { return NewestWriteUnder(directory) <= cutoff; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    internal static TaskResult Summarize(bool dryRun, int removed, int inUse, int kept, int skippedOld = 0)
+    {
+        // Old folders in the user's own temp are what this step is for. Leaving
+        // them is the safe choice, but it is not "done", so say it first.
+        if (skippedOld > 0)
+        {
+            var others = inUse + kept > 0 ? $" Also kept: {inUse + kept:N0} recent, in use or in the shared Windows temp folder." : "";
+            return TaskResult.Warn((dryRun
+                    ? $"Would remove {removed:N0} item(s) and leave {skippedOld:N0} old folder(s)."
+                    : $"Removed {removed:N0} item(s). Left {skippedOld:N0} old folder(s).") +
+                $" Other accounts may be able to write to those folders, so deleting them as administrator is not safe.{others}");
+        }
+
         var left = inUse + kept;
         var keptNote = left > 0 ? $", {left} kept (recent, in use or shared folders)" : "";
 

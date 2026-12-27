@@ -15,6 +15,9 @@ public sealed class EmptyRecycleBinTask : MaintenanceTask
     {
     }
 
+    public override string Confirmation =>
+        "Everything in the Recycle Bin will be deleted for good. This can't be undone.";
+
     public override async Task<TaskResult> ExecuteAsync(bool dryRun, CancellationToken ct)
     {
         if (dryRun)

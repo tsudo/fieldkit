@@ -58,4 +58,31 @@ public class PcHealthTests
         var readings = await Task.WhenAll(checks.Select(check => PcHealth.ReadSafelyAsync(check)));
         Assert.Equal(new[] { "Unavailable", "Clear" }, readings.Select(r => r.State));
     }
+
+    [Theory]
+    [InlineData("Active", "Ok")]
+    [InlineData("Scheduled", "Ok")]
+    [InlineData("Healthy", "Ok")]
+    [InlineData("Available", "Ok")]
+    [InlineData("Enabled", "Ok")]
+    [InlineData("Protected", "Ok")]
+    [InlineData("Clear", "Ok")]
+    [InlineData("Review", "Warn")]
+    [InlineData("Low space", "Warn")]
+    [InlineData("Unencrypted", "Warn")]
+    [InlineData("Suspended", "Warn")]
+    [InlineData("Restart pending", "Warn")]
+    [InlineData("Unavailable", "None")]
+    [InlineData("History", "None")]
+    [InlineData("In progress", "None")]
+    public void A_problem_does_not_look_like_a_pass(string state, string tone) =>
+        Assert.Equal(tone, new HealthReading(state, "").Tone);
+
+    [Fact]
+    public void Missing_antivirus_and_a_failing_disk_are_red()
+    {
+        Assert.Equal("Error", PcHealth.DescribeAntivirus([]).Tone);
+        Assert.Equal("Error", PcHealth.DescribeDisk("Unhealthy", "System disk").Tone);
+        Assert.Equal("Warn", PcHealth.DescribeDisk("Warning", "System disk").Tone);
+    }
 }

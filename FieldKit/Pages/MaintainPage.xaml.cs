@@ -126,13 +126,21 @@ public partial class MaintainPage : UserControl, IPage
             return;
         }
 
+        var preview = PreviewCheck.IsChecked == true;
+        if (!preview && ConfirmationFor(selected.Select(row => row.Task)) is { } question &&
+            MessageBox.Show(Window.GetWindow(this), question, "Confirm cleanup",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            StatusText.Text = "Nothing was run";
+            return;
+        }
+
         if (!RunLock.TryEnter("Maintenance", () => Stop_Click(this, new RoutedEventArgs())))
         {
             StatusText.Text = $"Waiting: {RunLock.Owner} is running";
             return;
         }
 
-        var preview = PreviewCheck.IsChecked == true;
         _runCts = new CancellationTokenSource();
         _runStarted = DateTime.Now;
         _progressText = "Starting";
@@ -166,6 +174,16 @@ public partial class MaintainPage : UserControl, IPage
             SetRunning(false);
             RunLock.Exit();
         }
+    }
+
+    /// <summary>
+    /// What to ask before a run, or null when no selected step deletes anything
+    /// the user could still want back.
+    /// </summary>
+    internal static string? ConfirmationFor(IEnumerable<MaintenanceTask> tasks)
+    {
+        var warnings = tasks.Select(task => task.Confirmation).OfType<string>().ToList();
+        return warnings.Count == 0 ? null : string.Join("\n\n", warnings) + "\n\nRun the selected steps?";
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e)

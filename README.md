@@ -48,7 +48,7 @@ Choose cleanup and troubleshooting steps as needed. Preview the selection before
 | Group | Step | What it does | Time |
 |-------|------|--------------|------|
 | Prepare | Create restore point | System restore point before other changes. Says so when Windows skips it because one exists from the last 24 hours | Under 1 min |
-| Clean up | Clear temporary files | Removes temp files and folders with nothing written in the last 24 hours; files in use are left alone. In the shared `C:\Windows\Temp` only loose files are removed | Under 1 min |
+| Clean up | Clear temporary files | Removes temp files and folders with nothing written in the last 24 hours; files in use are left alone. In the shared `C:\Windows\Temp`, and in any temp folder other accounts can write to, only loose files are removed | Under 1 min |
 | Clean up | Empty recycle bin | Deletes what's in the Recycle Bin of the account FieldKit runs as | Under 1 min |
 | Clean up | Clear network cache | Flushes the DNS client cache | Under 1 min |
 | Repair | Check system files | `sfc /scannow` | 10-30 min |

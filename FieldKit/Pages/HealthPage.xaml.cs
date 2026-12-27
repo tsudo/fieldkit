@@ -7,7 +7,7 @@ namespace FieldKit.Pages;
 
 public partial class HealthPage : UserControl, IPage
 {
-    private sealed record Finding(string Title, string State, string Detail, string Action);
+    private sealed record Finding(string Title, string State, string Detail, string Action, string Tone);
     private readonly ObservableCollection<Finding> _findings = [];
     private readonly Logger _logger;
     private readonly Action _openStartup;
@@ -38,13 +38,13 @@ public partial class HealthPage : UserControl, IPage
         _findings.Clear();
         var checks = PcHealth.Checks();
         foreach (var check in checks)
-            _findings.Add(new Finding(check.Title, "Checking…", "", check.Action));
+            _findings.Add(new Finding(check.Title, "Checking…", "", check.Action, "None"));
         try
         {
             await Task.WhenAll(checks.Select(async (check, index) =>
             {
                 var reading = await PcHealth.ReadSafelyAsync(check, _logger);
-                _findings[index] = new Finding(check.Title, reading.State, reading.Detail, check.Action);
+                _findings[index] = new Finding(check.Title, reading.State, reading.Detail, check.Action, reading.Tone);
             }));
             StatusText.Text = $"Last checked {DateTime.Now:g}";
         }

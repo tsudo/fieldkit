@@ -1,3 +1,4 @@
+using System.IO;
 using FieldKit.Services;
 using FieldKit.Tasks;
 using Xunit;
@@ -68,6 +69,37 @@ public class ResultLogicTests
     {
         Assert.StartsWith("Would remove", ClearTemporaryFilesTask.Summarize(true, 5, 0, 0).Summary);
     }
+
+    [Theory]
+    [InlineData(false, "Removed 578 item(s). Left 5,462 old folder(s).")]
+    [InlineData(true, "Would remove 578 item(s) and leave 5,462 old folder(s).")]
+    public void Clear_temp_is_not_done_when_old_folders_were_left(bool dryRun, string start)
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        try
+        {
+            var result = ClearTemporaryFilesTask.Summarize(dryRun, removed: 578, inUse: 10, kept: 900, skippedOld: 5462);
+            Assert.Equal(TaskResultState.Warning, result.State);
+            Assert.StartsWith(start, result.Summary);
+            Assert.Contains("Other accounts may be able to write", result.Summary);
+            Assert.Contains("910 recent", result.Summary);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+    }
+
+    // ---- Asking first -------------------------------------------------
+
+    [Fact]
+    public void Emptying_the_recycle_bin_asks_first()
+    {
+        var question = FieldKit.Pages.MaintainPage.ConfirmationFor([new ClearTemporaryFilesTask(), new EmptyRecycleBinTask()]);
+        Assert.Contains("Recycle Bin will be deleted for good", question);
+    }
+
+    [Fact]
+    public void Steps_that_delete_nothing_wanted_do_not_ask() =>
+        Assert.Null(FieldKit.Pages.MaintainPage.ConfirmationFor([new ClearTemporaryFilesTask(), new FlushDnsCacheTask()]));
 
     // ---- Recycle Bin --------------------------------------------------
 
@@ -232,5 +264,41 @@ public class ResultLogicTests
         Assert.Equal("Warn", summary.Tone);
         Assert.Contains("+1.50 GB", summary.ToLogText());
         Assert.Equal("2:05", RowViewModel.FormatClock(summary.Duration));
+    }
+
+    // ---- Temp cleaner on real folders ---------------------------------
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void Cleaner_counts_only_untouched_skipped_folders_as_old_and_deletes_neither(bool countSkippedOld, int expected)
+    {
+        var root = Directory.CreateTempSubdirectory("fieldkit-clean-").FullName;
+        try
+        {
+            var longAgo = DateTime.Now.AddDays(-9);
+            foreach (var name in new[] { "untouched", "active" })
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(root, name)).FullName;
+                var file = Path.Combine(folder, "file.tmp");
+                File.WriteAllText(file, "x");
+                File.SetLastWriteTime(file, name == "active" ? DateTime.Now : longAgo);
+                Directory.SetLastWriteTime(folder, longAgo);
+            }
+
+            var counts = new ClearTemporaryFilesTask.Counts();
+            ClearTemporaryFilesTask.Clean(root, includeDirectories: false, countSkippedOld, dryRun: false,
+                DateTime.Now - ClearTemporaryFilesTask.MinimumAge, counts, CancellationToken.None);
+
+            Assert.Equal(expected, counts.SkippedOld);
+            Assert.Equal(2, counts.SharedFolders);
+            Assert.Equal(0, counts.Removed + counts.InUse);
+            Assert.True(File.Exists(Path.Combine(root, "untouched", "file.tmp")));
+            Assert.True(File.Exists(Path.Combine(root, "active", "file.tmp")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

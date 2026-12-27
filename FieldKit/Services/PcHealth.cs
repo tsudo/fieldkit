@@ -2,8 +2,17 @@ using System.Text.Json;
 
 namespace FieldKit.Services;
 
-internal sealed record HealthReading(string State, string Detail)
+/// <param name="Severe">Shown red instead of amber: protection is missing or the disk is failing.</param>
+internal sealed record HealthReading(string State, string Detail, bool Severe = false)
 {
+    /// <summary>Pill tone for Fk.Pill. A state not listed here is information, not a verdict, and stays grey.</summary>
+    public string Tone => Severe ? "Error" : State switch
+    {
+        "Active" or "Enabled" or "Available" or "Healthy" or "Scheduled" or "Protected" or "Clear" => "Ok",
+        "Review" or "Low space" or "Unencrypted" or "Suspended" or "Restart pending" => "Warn",
+        _ => "None"
+    };
+
     public static HealthReading Unavailable(string detail) => new("Unavailable", detail);
 }
 
@@ -57,7 +66,7 @@ internal static class PcHealth
         if (active.Length > 0) return new("Active", string.Join(", ", active));
         if (products.Any(p => p.State is < 0 or > 3)) return HealthReading.Unavailable("Windows reported an unknown provider state.");
         return new("Review", products.Count == 0 ? "Windows Security lists no registered antivirus provider."
-            : $"No provider is reporting active protection. Registered: {string.Join(", ", products.Select(p => p.Name))}.");
+            : $"No provider is reporting active protection. Registered: {string.Join(", ", products.Select(p => p.Name))}.", Severe: true);
     }
 
     private static async Task<HealthReading> DefenderAsync()
@@ -128,7 +137,7 @@ internal static class PcHealth
     {
         if (health is not ("Healthy" or "Warning" or "Unhealthy"))
             return HealthReading.Unavailable("Windows returned no usable health status for the system disk.");
-        return new(health == "Healthy" ? "Healthy" : "Review", $"{name}: Windows disk status is {health.ToLowerInvariant()}.");
+        return new(health == "Healthy" ? "Healthy" : "Review", $"{name}: Windows disk status is {health.ToLowerInvariant()}.", Severe: health == "Unhealthy");
     }
 
     private static async Task<HealthReading> OptimizationAsync()
