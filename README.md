@@ -1,3 +1,5 @@
+<img src="brand/icon.svg" width="96" height="96" alt="FieldKit logo: a white toolbox with an amber latch on a dark gray square">
+
 # FieldKit
 
 ![License](https://img.shields.io/github/license/tsudo/fieldkit)
