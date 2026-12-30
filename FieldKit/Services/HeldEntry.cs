@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -12,6 +13,12 @@ namespace FieldKit.Services;
 /// </summary>
 internal sealed class HeldEntry : IDisposable
 {
+    /// <summary>
+    /// Makes Windows take a path exactly as written. Without it a folder named
+    /// "..." or ". " means its parent, and "foo." means "foo".
+    /// </summary>
+    public const string Exact = @"\\?\";
+
     private readonly SafeFileHandle _handle;
     private readonly string _path;
 
@@ -31,7 +38,7 @@ internal sealed class HeldEntry : IDisposable
 
     private static HeldEntry Open(string path, FileShare share, bool folder)
     {
-        var handle = CreateFileW(@"\\?\" + Path.GetFullPath(path), Delete | ReadData | ReadAttributes | Synchronize, share, 0,
+        var handle = CreateFileW(path.StartsWith(Exact, StringComparison.Ordinal) ? path : Exact + Path.GetFullPath(path), Delete | ReadData | ReadAttributes | Synchronize, share, 0,
             OpenExisting, BackupSemantics | OpenReparsePoint, 0);
         if (handle.IsInvalid) throw Failed(path);
         try
@@ -49,7 +56,7 @@ internal sealed class HeldEntry : IDisposable
     }
 
     /// <summary>False when a link higher up in the path leads somewhere else.</summary>
-    public bool IsAt(string expected) => string.Equals(FinalPath(_handle), expected, StringComparison.OrdinalIgnoreCase);
+    public bool IsAt(string expected) => string.Equals(FinalPath(_handle), WithoutExact(expected), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Deletes this file, or this folder with everything in it. Check
@@ -60,6 +67,7 @@ internal sealed class HeldEntry : IDisposable
     {
         if (System.IO.File.GetAttributes(_handle).HasFlag(FileAttributes.Directory))
         {
+            if (!RuntimeHelpers.TryEnsureSufficientExecutionStack()) throw new IOException($"{_path} is nested too deep.");
             foreach (var entry in new DirectoryInfo(_path).GetFileSystemInfos())
             {
                 using var child = entry is DirectoryInfo ? Folder(entry.FullName) : File(entry.FullName);
@@ -82,7 +90,7 @@ internal sealed class HeldEntry : IDisposable
         var name = new StringBuilder(32768);
         if (GetLongPathNameW(Path.GetFullPath(folder), name, (uint)name.Capacity) == 0) return null;
         var expected = Path.TrimEndingDirectorySeparator(name.ToString());
-        using var handle = CreateFileW(@"\\?\" + expected, ReadAttributes, FileShare.ReadWrite | FileShare.Delete, 0, OpenExisting, BackupSemantics, 0);
+        using var handle = CreateFileW(Exact + expected, ReadAttributes, FileShare.ReadWrite | FileShare.Delete, 0, OpenExisting, BackupSemantics, 0);
         return !handle.IsInvalid && string.Equals(FinalPath(handle), expected, StringComparison.OrdinalIgnoreCase) ? expected : null;
     }
 
@@ -91,9 +99,10 @@ internal sealed class HeldEntry : IDisposable
         var name = new StringBuilder(32768);
         var length = GetFinalPathNameByHandleW(handle, name, (uint)name.Capacity, 0);
         if (length == 0 || length >= name.Capacity) return null;
-        var path = name.ToString();
-        return path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+        return WithoutExact(name.ToString());
     }
+
+    private static string WithoutExact(string path) => path.StartsWith(Exact, StringComparison.Ordinal) ? path[Exact.Length..] : path;
 
     private static IOException Failed(string path) =>
         new($"{path}: {new Win32Exception(Marshal.GetLastPInvokeError()).Message}");

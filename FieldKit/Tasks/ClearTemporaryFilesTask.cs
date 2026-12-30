@@ -50,13 +50,11 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                 $"({counts.SkippedOld} of them old and in this account's temp folder), " +
                 $"{counts.Protected} .NET runtime folder(s).", "INFO");
 
-            if (counts.MovedRoots > 0)
-            {
-                Log("A temp folder is a link to another place, so it was not cleaned. Delete old files there by hand.", "WARN");
-                return TaskResult.Warn($"{(dryRun ? "Would remove" : "Removed")} {counts.Removed:N0} item(s). A temp folder that is a link to another place was left alone.");
-            }
+            var result = Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders - counts.SkippedOld, counts.SkippedOld);
+            if (counts.MovedRoots == 0) return result;
 
-            return Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders - counts.SkippedOld, counts.SkippedOld);
+            Log("A temp folder is a link to another place, or could not be checked, so it was not cleaned. Delete old files there by hand.", "WARN");
+            return TaskResult.Warn($"{result.Summary.TrimEnd('.')}. A temp folder was left alone: it is a link to another place, or could not be checked.");
         }, ct);
     }
 
@@ -82,7 +80,8 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
 
     /// <summary>
     /// True when every file under the folder can be opened for exclusive write,
-    /// so nothing (including a DLL loaded by a running program) holds it. A
+    /// and every subfolder for deleting, so nothing (including a DLL loaded by a
+    /// running program, or a program working in the folder) holds it. A
     /// recursive delete of a folder that fails this would remove the free files,
     /// stop at the first held one, and leave the owner with a half-deleted folder.
     /// A link anywhere in the tree also returns false.
@@ -99,7 +98,12 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                 foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
                 {
                     if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
-                    if (entry is DirectoryInfo) { pending.Push(entry.FullName); continue; }
+                    if (entry is DirectoryInfo)
+                    {
+                        using (HeldEntry.Folder(entry.FullName)) { }
+                        pending.Push(entry.FullName);
+                        continue;
+                    }
                     if (entry.Attributes.HasFlag(FileAttributes.ReadOnly)) return false;
                     using var probe = new FileStream(entry.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                 }
@@ -125,7 +129,7 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
             return;
         }
 
-        foreach (var entry in EnumerateEntries(realRoot))
+        foreach (var entry in EnumerateEntries(HeldEntry.Exact + realRoot))
         {
             ct.ThrowIfCancellationRequested();
             try
@@ -176,19 +180,13 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                     continue;
                 }
 
-                if (dryRun)
-                {
-                    counts.Removed++;
-                    continue;
-                }
-
                 if (isDirectory && !TreeIsFree(entry))
                 {
                     counts.InUse++;
                     continue;
                 }
 
-                held.DeleteTree();
+                if (!dryRun) held.DeleteTree();
                 counts.Removed++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

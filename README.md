@@ -15,7 +15,7 @@ FieldKit opens on **Updates**. Check Windows and installed apps together, instal
 
 Grab the latest `FieldKit.exe` from the [Releases](https://github.com/tsudo/fieldkit/releases) page. See the [changelog](CHANGELOG.md) for what changed.
 
-- Windows 10 or 11, 64-bit
+- Windows 10 (version 1809 or later) or Windows 11, 64-bit
 - Run the portable exe from anywhere. To keep it on the PC, open **Support kit → Install FieldKit**. This saves the exe in the displayed support folder (normally `C:\FieldKit`) and adds **Launch FieldKit** to that folder, the shared desktop and the Start menu. Running Install again from a newer portable copy refreshes it.
 - Requires administrator privileges at launch
 

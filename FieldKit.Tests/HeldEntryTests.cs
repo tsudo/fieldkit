@@ -216,6 +216,48 @@ public sealed class HeldEntryTests : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, uint inputSize, nint output, uint outputSize, out uint returned, nint overlapped);
 
+    [Theory]
+    [InlineData("...")]
+    [InlineData(". ")]
+    [InlineData(".. ")]
+    [InlineData("foo.")]
+    [InlineData("foo ")]
+    public void Odd_names_are_taken_as_written(string name)
+    {
+        OldFolder("foo");
+        foreach (var parent in new[] { Root, OldFolder("other") })
+        {
+            var odd = HeldEntry.Exact + Path.Combine(parent, "x")[..^1] + name;
+            Directory.CreateDirectory(odd);
+            File.WriteAllText(odd + @"\in.tmp", "x");
+            File.SetLastWriteTime(odd + @"\in.tmp", LongAgo);
+            Directory.SetLastWriteTime(odd, LongAgo);
+        }
+        Directory.SetLastWriteTime(Path.Combine(Root, "other"), LongAgo);
+
+        Assert.Equal((3, 0), (Clean(Root).Removed, Clean(Root).InUse));
+        Assert.Empty(Directory.GetFileSystemEntries(Root));
+        Assert.True(File.Exists(Path.Combine(Outside, "keep.txt")));
+    }
+
+    [Fact]
+    public void A_folder_that_a_program_works_in_stays_whole()
+    {
+        var folder = OldFolder("workplace");
+        // Runs until its input closes, with the subfolder as its current folder.
+        using var program = Process.Start(new ProcessStartInfo("cmd.exe", "/q /k") { WorkingDirectory = Path.Combine(folder, "sub"), CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            Assert.Equal((0, 1), (Clean(Root).Removed, Clean(Root).InUse));
+            Assert.True(File.Exists(Path.Combine(folder, "file.tmp")));
+        }
+        finally
+        {
+            program.StandardInput.Close();
+            program.WaitForExit();
+        }
+    }
+
     [Fact]
     public void A_folder_with_a_file_in_use_stays_whole()
     {
@@ -224,6 +266,7 @@ public sealed class HeldEntryTests : IDisposable
         {
             var counts = Clean(Root);
             Assert.Equal((0, 1), (counts.Removed, counts.InUse));
+            Assert.Equal((0, 1), (Clean(Root, dryRun: true).Removed, Clean(Root, dryRun: true).InUse));
         }
         Assert.True(File.Exists(Path.Combine(folder, "file.tmp")));
     }
