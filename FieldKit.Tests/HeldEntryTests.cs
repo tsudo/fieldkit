@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using FieldKit.Services;
 using FieldKit.Tasks;
 using Xunit;
@@ -19,12 +21,10 @@ public sealed class HeldEntryTests : IDisposable
         // Only this account, administrators and the system: what a profile's temp looks like.
         foreach (var folder in new[] { Root, Outside })
         {
-            var security = new System.Security.AccessControl.DirectorySecurity();
+            var security = new DirectorySecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            security.AddAccessRule(new(System.Security.Principal.WindowsIdentity.GetCurrent().User!,
-                System.Security.AccessControl.FileSystemRights.FullControl,
-                System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit,
-                System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            security.AddAccessRule(new(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
             Directory.CreateDirectory(folder);
             new DirectoryInfo(folder).SetAccessControl(security);
         }
@@ -82,6 +82,28 @@ public sealed class HeldEntryTests : IDisposable
         var counts = Clean(Root);
         Assert.Equal((3, 1, 0), (counts.Removed, counts.Recent, counts.InUse));
         Assert.Equal([fresh], Directory.GetFileSystemEntries(Root));
+    }
+
+    [Fact]
+    public void A_folder_that_another_account_owns_is_not_private()
+    {
+        var me = WindowsIdentity.GetCurrent().User!;
+        var other = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        DirectorySecurity OwnedBy(SecurityIdentifier owner)
+        {
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new(me, FileSystemRights.FullControl, AccessControlType.Allow));
+            security.SetOwner(owner);
+            return security;
+        }
+
+        Assert.True(AppPaths.OwnedAndWritableOnlyBy(OwnedBy(me), me));
+        Assert.True(AppPaths.OwnedAndWritableOnlyBy(OwnedBy(new(WellKnownSidType.BuiltinAdministratorsSid, null)), me));
+        Assert.False(AppPaths.OwnedAndWritableOnlyBy(OwnedBy(other), me));
+        // The same check on real folders: this one is mine, the other belongs to the Windows installer.
+        Assert.True(AppPaths.IsWritableOnlyByThisAccount(Root));
+        Assert.False(AppPaths.IsWritableOnlyByThisAccount(Environment.SystemDirectory));
     }
 
     [Fact]
