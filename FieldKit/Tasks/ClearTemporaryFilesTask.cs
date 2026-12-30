@@ -1,3 +1,5 @@
+using FieldKit.Services;
+
 namespace FieldKit.Tasks;
 
 public sealed class ClearTemporaryFilesTask : MaintenanceTask
@@ -48,6 +50,12 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                 $"({counts.SkippedOld} of them old and in this account's temp folder), " +
                 $"{counts.Protected} .NET runtime folder(s).", "INFO");
 
+            if (counts.MovedRoots > 0)
+            {
+                Log("A temp folder is a link to another place, so it was not cleaned. Delete old files there by hand.", "WARN");
+                return TaskResult.Warn($"{(dryRun ? "Would remove" : "Removed")} {counts.Removed:N0} item(s). A temp folder that is a link to another place was left alone.");
+            }
+
             return Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders - counts.SkippedOld, counts.SkippedOld);
         }, ct);
     }
@@ -55,6 +63,9 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
     internal sealed class Counts
     {
         public int Removed, InUse, Recent, Links, SharedFolders, Protected;
+
+        /// <summary>Temp folders left alone because they are links, or sit behind one.</summary>
+        public int MovedRoots;
 
         /// <summary>Those of SharedFolders the user would expect to be gone: in their own temp, nothing written inside since the cutoff.</summary>
         public int SkippedOld;
@@ -106,7 +117,15 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
     {
         if (!Directory.Exists(root)) return;
 
-        foreach (var entry in EnumerateEntries(root))
+        // A temp folder that is a link, or sits behind one, is not cleaned: the
+        // link could be changed to lead to any folder.
+        if (HeldEntry.PathWithoutLinks(root) is not { } realRoot)
+        {
+            counts.MovedRoots++;
+            return;
+        }
+
+        foreach (var entry in EnumerateEntries(realRoot))
         {
             ct.ThrowIfCancellationRequested();
             try
@@ -126,9 +145,7 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                     counts.Protected++;
                     continue;
                 }
-                // A folder whose own ACL lets someone else write gets the same
-                // treatment as the shared temp, wherever it sits.
-                if (isDirectory && (!includeDirectories || !Services.AppPaths.IsWritableOnlyByThisAccount(entry)))
+                if (isDirectory && !includeDirectories)
                 {
                     counts.SharedFolders++;
                     if (countSkippedOld && IsOldTree(entry, cutoff)) counts.SkippedOld++;
@@ -142,28 +159,36 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                     continue;
                 }
 
+                // From here to the delete it is one open file or folder, not a path.
+                using var held = isDirectory ? HeldEntry.Folder(entry) : HeldEntry.File(entry);
+                if (!held.IsAt(entry))
+                {
+                    counts.Links++;
+                    continue;
+                }
+
+                // A folder whose own ACL lets someone else write gets the same
+                // treatment as the shared temp, wherever it sits.
+                if (isDirectory && !Services.AppPaths.IsWritableOnlyByThisAccount(entry))
+                {
+                    counts.SharedFolders++;
+                    if (countSkippedOld) counts.SkippedOld++;
+                    continue;
+                }
+
                 if (dryRun)
                 {
                     counts.Removed++;
                     continue;
                 }
 
-                if (isDirectory)
+                if (isDirectory && !TreeIsFree(entry))
                 {
-                    if (!TreeIsFree(entry))
-                    {
-                        counts.InUse++;
-                        continue;
-                    }
-                    Directory.Delete(entry, recursive: true);
-                }
-                else
-                {
-                    if (attrs.HasFlag(FileAttributes.ReadOnly))
-                        File.SetAttributes(entry, attrs & ~FileAttributes.ReadOnly);
-                    File.Delete(entry);
+                    counts.InUse++;
+                    continue;
                 }
 
+                held.DeleteTree();
                 counts.Removed++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

@@ -1,0 +1,112 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace FieldKit.Services;
+
+/// <summary>
+/// One file or folder, opened so that it can be checked and then deleted as the
+/// same object. A path can come to mean something else between a check and a
+/// delete; an open handle cannot. A link is opened as the link, never followed.
+/// </summary>
+internal sealed class HeldEntry : IDisposable
+{
+    private readonly SafeFileHandle _handle;
+    private readonly string _path;
+
+    private HeldEntry(SafeFileHandle handle, string path) => (_handle, _path) = (handle, path);
+
+    public void Dispose() => _handle.Dispose();
+
+    /// <summary>
+    /// Opens a folder and keeps it, and every folder above it, from being renamed,
+    /// removed or turned into a link while it is held.
+    /// </summary>
+    public static HeldEntry Folder(string path) => Open(path, FileShare.Read, folder: true);
+
+    /// <summary>Opens a file. Programs that share their file for deleting do not block this, as with File.Delete.</summary>
+    public static HeldEntry File(string path) => Open(path, FileShare.ReadWrite | FileShare.Delete, folder: false);
+
+    private static HeldEntry Open(string path, FileShare share, bool folder)
+    {
+        var handle = CreateFileW(@"\\?\" + Path.GetFullPath(path), Delete | ReadData | ReadAttributes | Synchronize, share, 0,
+            OpenExisting, BackupSemantics | OpenReparsePoint, 0);
+        if (handle.IsInvalid) throw Failed(path);
+        try
+        {
+            var attributes = System.IO.File.GetAttributes(handle);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Directory) != folder)
+                throw new IOException($"{path} is a link or has changed.");
+            return new HeldEntry(handle, path);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>False when a link higher up in the path leads somewhere else.</summary>
+    public bool IsAt(string expected) => string.Equals(FinalPath(_handle), expected, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Deletes this file, or this folder with everything in it. Links inside stop it; they are never followed.</summary>
+    public void DeleteTree()
+    {
+        if (System.IO.File.GetAttributes(_handle).HasFlag(FileAttributes.Directory))
+        {
+            // This folder is held, so its path cannot lead elsewhere in the meantime.
+            foreach (var entry in new DirectoryInfo(_path).GetFileSystemInfos())
+            {
+                using var child = entry is DirectoryInfo ? Folder(entry.FullName) : File(entry.FullName);
+                child.DeleteTree();
+            }
+        }
+
+        var flags = DispositionDelete | DispositionPosix | DispositionIgnoreReadOnly;
+        if (!SetFileInformationByHandle(_handle, FileDispositionInfoEx, ref flags, sizeof(uint))) throw Failed(_path);
+    }
+
+    /// <summary>
+    /// The folder's full path in long names, or null when the folder is a link or
+    /// is reached through one.
+    /// </summary>
+    public static string? PathWithoutLinks(string folder)
+    {
+        var name = new StringBuilder(32768);
+        if (GetLongPathNameW(Path.GetFullPath(folder), name, (uint)name.Capacity) == 0) return null;
+        var expected = Path.TrimEndingDirectorySeparator(name.ToString());
+        using var handle = CreateFileW(@"\\?\" + expected, ReadAttributes, FileShare.ReadWrite | FileShare.Delete, 0, OpenExisting, BackupSemantics, 0);
+        return !handle.IsInvalid && string.Equals(FinalPath(handle), expected, StringComparison.OrdinalIgnoreCase) ? expected : null;
+    }
+
+    private static string? FinalPath(SafeFileHandle handle)
+    {
+        var name = new StringBuilder(32768);
+        var length = GetFinalPathNameByHandleW(handle, name, (uint)name.Capacity, 0);
+        if (length == 0 || length >= name.Capacity) return null;
+        var path = name.ToString();
+        return path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path;
+    }
+
+    private static IOException Failed(string path) =>
+        new($"{path}: {new Win32Exception(Marshal.GetLastPInvokeError()).Message}");
+
+    private const uint ReadData = 0x1, ReadAttributes = 0x80, Delete = 0x10000, Synchronize = 0x100000;
+    private const uint OpenExisting = 3, OpenReparsePoint = 0x200000, BackupSemantics = 0x2000000;
+    private const int FileDispositionInfoEx = 21;
+    private const uint DispositionDelete = 0x1, DispositionPosix = 0x2, DispositionIgnoreReadOnly = 0x10;
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, nint security, uint disposition, uint flags, nint template);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref uint information, uint size);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint length, uint flags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetLongPathNameW(string path, StringBuilder longPath, uint length);
+}

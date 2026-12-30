@@ -9,6 +9,7 @@ this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Clear temporary files checks and deletes each file or folder as one open item, not by its path. A temp folder that is a link to another place is left alone, and the result says so. Preview no longer counts files that are in use.
 - `PC-Maintenance.ps1` clears loose temporary files older than 24 hours and leaves folders alone. It no longer follows the `TEMP` and `TMP` settings to another folder. If you run it on a schedule, replace your copy. The guide's commands changed too.
 - `PC-Maintenance.ps1` runs on Windows PowerShell 5.1, the version that comes with Windows. Long dashes in its text stopped it from starting there; it ran only on PowerShell 7.
 - `PC-Maintenance.ps1` no longer reports an error when Windows is up to date.
