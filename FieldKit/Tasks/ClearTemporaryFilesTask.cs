@@ -1,3 +1,5 @@
+using FieldKit.Services;
+
 namespace FieldKit.Tasks;
 
 public sealed class ClearTemporaryFilesTask : MaintenanceTask
@@ -48,13 +50,20 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                 $"({counts.SkippedOld} of them old and in this account's temp folder), " +
                 $"{counts.Protected} .NET runtime folder(s).", "INFO");
 
-            return Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders - counts.SkippedOld, counts.SkippedOld);
+            var result = Summarize(dryRun, counts.Removed, counts.InUse, counts.Recent + counts.SharedFolders - counts.SkippedOld, counts.SkippedOld);
+            if (counts.MovedRoots == 0) return result;
+
+            Log("A temp folder is a link to another place, or could not be checked, so it was not cleaned. Delete old files there by hand.", "WARN");
+            return TaskResult.Warn($"{result.Summary.TrimEnd('.')}. A temp folder was left alone: it is a link to another place, or could not be checked.");
         }, ct);
     }
 
     internal sealed class Counts
     {
         public int Removed, InUse, Recent, Links, SharedFolders, Protected;
+
+        /// <summary>Temp folders left alone because they are links, or sit behind one.</summary>
+        public int MovedRoots;
 
         /// <summary>Those of SharedFolders the user would expect to be gone: in their own temp, nothing written inside since the cutoff.</summary>
         public int SkippedOld;
@@ -71,7 +80,8 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
 
     /// <summary>
     /// True when every file under the folder can be opened for exclusive write,
-    /// so nothing (including a DLL loaded by a running program) holds it. A
+    /// and every subfolder for deleting, so nothing (including a DLL loaded by a
+    /// running program, or a program working in the folder) holds it. A
     /// recursive delete of a folder that fails this would remove the free files,
     /// stop at the first held one, and leave the owner with a half-deleted folder.
     /// A link anywhere in the tree also returns false.
@@ -88,7 +98,12 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                 foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
                 {
                     if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
-                    if (entry is DirectoryInfo) { pending.Push(entry.FullName); continue; }
+                    if (entry is DirectoryInfo)
+                    {
+                        using (HeldEntry.Folder(entry.FullName)) { }
+                        pending.Push(entry.FullName);
+                        continue;
+                    }
                     if (entry.Attributes.HasFlag(FileAttributes.ReadOnly)) return false;
                     using var probe = new FileStream(entry.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                 }
@@ -106,7 +121,15 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
     {
         if (!Directory.Exists(root)) return;
 
-        foreach (var entry in EnumerateEntries(root))
+        // A temp folder that is a link, or sits behind one, is not cleaned: the
+        // link could be changed to lead to any folder.
+        if (HeldEntry.PathWithoutLinks(root) is not { } realRoot)
+        {
+            counts.MovedRoots++;
+            return;
+        }
+
+        foreach (var entry in EnumerateEntries(HeldEntry.Exact + realRoot))
         {
             ct.ThrowIfCancellationRequested();
             try
@@ -126,9 +149,7 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                     counts.Protected++;
                     continue;
                 }
-                // A folder whose own ACL lets someone else write gets the same
-                // treatment as the shared temp, wherever it sits.
-                if (isDirectory && (!includeDirectories || !Services.AppPaths.IsWritableOnlyByThisAccount(entry)))
+                if (isDirectory && !includeDirectories)
                 {
                     counts.SharedFolders++;
                     if (countSkippedOld && IsOldTree(entry, cutoff)) counts.SkippedOld++;
@@ -142,28 +163,30 @@ public sealed class ClearTemporaryFilesTask : MaintenanceTask
                     continue;
                 }
 
-                if (dryRun)
+                // From here to the delete it is one open file or folder, not a path.
+                using var held = isDirectory ? HeldEntry.Folder(entry) : HeldEntry.File(entry);
+                if (!held.IsAt(entry))
                 {
-                    counts.Removed++;
+                    counts.Links++;
                     continue;
                 }
 
-                if (isDirectory)
+                // A folder whose own ACL lets someone else write gets the same
+                // treatment as the shared temp, wherever it sits.
+                if (isDirectory && !Services.AppPaths.IsWritableOnlyByThisAccount(entry))
                 {
-                    if (!TreeIsFree(entry))
-                    {
-                        counts.InUse++;
-                        continue;
-                    }
-                    Directory.Delete(entry, recursive: true);
-                }
-                else
-                {
-                    if (attrs.HasFlag(FileAttributes.ReadOnly))
-                        File.SetAttributes(entry, attrs & ~FileAttributes.ReadOnly);
-                    File.Delete(entry);
+                    counts.SharedFolders++;
+                    if (countSkippedOld) counts.SkippedOld++;
+                    continue;
                 }
 
+                if (isDirectory && !TreeIsFree(entry))
+                {
+                    counts.InUse++;
+                    continue;
+                }
+
+                if (!dryRun) held.DeleteTree();
                 counts.Removed++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

@@ -53,7 +53,7 @@
     .\PC-Maintenance.ps1
 
 .EXAMPLE
-    # Preview only — no changes made
+    # Preview only - no changes made
     .\PC-Maintenance.ps1 -DryRun
 
 .EXAMPLE
@@ -199,7 +199,7 @@ function Get-ServiceStatus {
 Write-Section "PC MAINTENANCE SCRIPT"
 
 if ($DryRun) {
-    Write-Log "*** DRY RUN MODE — no changes will be made ***" "WARN"
+    Write-Log "*** DRY RUN MODE - no changes will be made ***" "WARN"
 }
 
 Write-Log "Log file : $LogFile"
@@ -227,10 +227,10 @@ $cFreeStart = Get-FreeSpaceGB -DriveLetter 'C'
 Write-Log "Drive C: free space at start: ${cFreeStart} GB"
 
 # ---------------------------------------------------------------------------
-# STEP 1 — System Restore Point
+# STEP 1 - System Restore Point
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 1 of 11 — System Restore Point"
+Write-Section "STEP 1 of 11 - System Restore Point"
 
 if ($SkipRestorePoint) {
     Write-Log "Skipped (SkipRestorePoint flag set)." "WARN"
@@ -271,50 +271,72 @@ if ($SkipRestorePoint) {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 2 — Clear Temporary Files
+# STEP 2 - Clear Temporary Files
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 2 of 11 — Clear Temporary Files"
+Write-Section "STEP 2 of 11 - Clear Temporary Files"
 
+# Loose files only, older than 24 hours. Folders are left to FieldKit and to
+# Storage Sense: this script runs as administrator, and it must not delete a
+# folder tree in a place where other programs can write.
+
+function Clear-LooseFile {
+    param([string]$Root, [datetime]$Cutoff, [bool]$Preview)
+    $count = @{ Removed = 0; Kept = 0; Folders = 0 }
+    # Empty for an account without a profile. A link could lead anywhere.
+    if (-not [IO.Path]::IsPathRooted($Root) -or -not [IO.Directory]::Exists($Root)) { return $count }
+    if ([IO.File]::GetAttributes($Root) -band [IO.FileAttributes]::ReparsePoint) {
+        Write-Log "  $Root is a link to another folder, so it was left alone." "WARN"
+        return $count
+    }
+
+    foreach ($entry in @(Get-ChildItem -LiteralPath $Root -Force -ErrorAction SilentlyContinue)) {
+        if ($entry -is [System.IO.DirectoryInfo]) { $count.Folders++; continue }
+        try {
+            $entry.Refresh()    # a listing can show an old time for a file that is open
+            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.LastWriteTime -gt $Cutoff) { $count.Kept++; continue }
+            if (-not $Preview) {
+                if ($entry.IsReadOnly) { $entry.IsReadOnly = $false }
+                [IO.File]::Delete($entry.FullName)
+            }
+            $count.Removed++
+        } catch {
+            $count.Kept++    # in use or protected
+        }
+    }
+    return $count
+}
+
+# Known folders, not $env:TEMP and $env:TMP, which a program can point elsewhere.
 $tempPaths = @(
-    $env:TEMP,
-    $env:TMP,
-    "$env:LOCALAPPDATA\Temp",
-    "$env:SystemRoot\Temp"
-) | Select-Object -Unique
-
-$totalTargeted = 0
-$totalRemaining = 0
+    [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'Temp'),
+    [IO.Path]::Combine([Environment]::GetFolderPath('Windows'), 'Temp')
+)
+$cutoff  = (Get-Date).AddHours(-24)
+$verb    = if ($DryRun) { 'would be removed' } else { 'removed' }
+$removed = 0
+$kept    = 0
+$folders = 0
 
 foreach ($path in $tempPaths) {
-    if (-not (Test-Path $path)) { continue }
-
-    $before = (Get-ChildItem -Path $path -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object).Count
-    $totalTargeted += $before
-
-    if (-not $DryRun) {
-        Remove-Item -Path "$path\*" -Recurse -Force -ErrorAction SilentlyContinue
-        $after = (Get-ChildItem -Path $path -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object).Count
-        $locked = $after
-        $totalRemaining += $locked
-        Write-Log "  $path : $before found, $($before - $locked) removed, $locked locked/skipped"
-    } else {
-        Write-Log "  [DryRun] $path : $before items would be targeted"
-    }
+    $count = Clear-LooseFile -Root $path -Cutoff $cutoff -Preview ([bool]$DryRun)
+    $removed += $count.Removed
+    $kept    += $count.Kept
+    $folders += $count.Folders
+    Write-Log "  $(if ($DryRun) { '[DryRun] ' })$path : $($count.Removed) files $verb, $($count.Kept) kept, $($count.Folders) folders left"
 }
 
-$removedCount = $totalTargeted - $totalRemaining
-Write-Log "Temp cleanup complete: $removedCount removed of $totalTargeted targeted ($totalRemaining files locked by running processes)." "OK"
-if ($totalRemaining -gt 0) {
-    Write-Log "  Locked files are held open by other processes. They will clear on next reboot." "WARN"
+Write-Log "Temp cleanup complete: $removed files $verb, $kept kept (newer than 24 hours or in use)." "OK"
+if ($folders -gt 0) {
+    Write-Log "  $folders folders were left. FieldKit and Storage Sense can clear some of them." "INFO"
 }
-Add-StepResult "Clear Temp Files" "OK" "$removedCount of $totalTargeted items cleared"
+Add-StepResult "Clear Temp Files" "OK" "$removed files $verb, $kept kept, $folders folders left"
 
 # ---------------------------------------------------------------------------
-# STEP 3 — Empty Recycle Bin
+# STEP 3 - Empty Recycle Bin
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 3 of 11 — Empty Recycle Bin"
+Write-Section "STEP 3 of 11 - Empty Recycle Bin"
 
 try {
     if (-not $DryRun) {
@@ -336,15 +358,15 @@ try {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 4 — Flush DNS Cache
+# STEP 4 - Flush DNS Cache
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 4 of 11 — Flush DNS Cache"
+Write-Section "STEP 4 of 11 - Flush DNS Cache"
 
 # The DNS Client service must be running for Clear-DnsClientCache to work.
 $dnsServiceStatus = Get-ServiceStatus -ServiceName "Dnscache"
 if ($dnsServiceStatus -ne "Running") {
-    Write-Log "DNS Client service is '$dnsServiceStatus' — cannot flush cache." "WARN"
+    Write-Log "DNS Client service is '$dnsServiceStatus' - cannot flush cache." "WARN"
     Write-Log "  Some privacy-hardened configurations disable this service." "WARN"
     Write-Log "  Alternative: run 'ipconfig /flushdns' from an elevated Command Prompt." "WARN"
     Add-StepResult "DNS Cache Flush" "Warning" "DNS Client service not running"
@@ -363,10 +385,10 @@ if ($dnsServiceStatus -ne "Running") {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 5 — Configure Storage Sense
+# STEP 5 - Configure Storage Sense
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 5 of 11 — Configure Storage Sense"
+Write-Section "STEP 5 of 11 - Configure Storage Sense"
 
 try {
     $regPath = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy"
@@ -393,10 +415,10 @@ try {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 6 — Windows Update
+# STEP 6 - Windows Update
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 6 of 11 — Windows Update"
+Write-Section "STEP 6 of 11 - Windows Update"
 
 if ($SkipWindowsUpdate) {
     Write-Log "Skipped (SkipWindowsUpdate flag set)." "WARN"
@@ -409,7 +431,7 @@ if ($SkipWindowsUpdate) {
         Write-Log "No internet connection detected. Windows Update requires internet access." "ERROR"
         Write-Log "  Verify your network connection, then re-run with other steps skipped:" "WARN"
         Write-Log "  .\PC-Maintenance.ps1 -SkipSFC -SkipDISM -SkipDiskOptimize" "WARN"
-        Add-StepResult "Windows Update" "Error" "No internet — skipped"
+        Add-StepResult "Windows Update" "Error" "No internet - skipped"
     } else {
         Write-Log "Internet connectivity confirmed." "OK"
 
@@ -457,7 +479,7 @@ if ($SkipWindowsUpdate) {
                 try {
                     Import-Module PSWindowsUpdate -ErrorAction Stop
                     Write-Log "Checking for Windows Updates (this may take a few minutes)..."
-                    $updates = Get-WindowsUpdate -ErrorAction Stop
+                    $updates = @(Get-WindowsUpdate -ErrorAction Stop)
 
                     if ($updates.Count -eq 0) {
                         Write-Log "System is up to date. No updates available." "OK"
@@ -465,11 +487,11 @@ if ($SkipWindowsUpdate) {
                     } else {
                         Write-Log "Found $($updates.Count) update(s):"
                         $updates | ForEach-Object { Write-Log "  - $($_.Title)" }
-                        Write-Log "Installing updates (AutoReboot disabled — reboot manually if prompted)..."
+                        Write-Log "Installing updates (AutoReboot disabled - reboot manually if prompted)..."
                         Install-WindowsUpdate -AcceptAll -AutoReboot:$false -Confirm:$false -ErrorAction Stop
                         Write-Log "Windows Updates installed. Reboot may be required." "OK"
                         $Script:RebootRequired = $true
-                        Add-StepResult "Windows Update" "OK" "$($updates.Count) update(s) installed — reboot required"
+                        Add-StepResult "Windows Update" "OK" "$($updates.Count) update(s) installed - reboot required"
                     }
                 } catch {
                     Write-Log "PSWindowsUpdate error: $($_.Exception.Message)" "ERROR"
@@ -486,7 +508,7 @@ if ($SkipWindowsUpdate) {
                             -Wait -PassThru -NoNewWindow | Out-Null
                     }
                     Write-Log "UsoClient scan triggered. Open Settings > Windows Update to review results." "OK"
-                    Add-StepResult "Windows Update" "OK" "UsoClient triggered — verify in Settings"
+                    Add-StepResult "Windows Update" "OK" "UsoClient triggered - verify in Settings"
                 } catch {
                     Write-Log "UsoClient failed: $($_.Exception.Message)" "ERROR"
                     Write-Log "  Open Settings > Windows Update manually to run updates." "WARN"
@@ -498,10 +520,10 @@ if ($SkipWindowsUpdate) {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 7 — Microsoft Office Update (Click-to-Run)
+# STEP 7 - Microsoft Office Update (Click-to-Run)
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 7 of 11 — Microsoft Office Update"
+Write-Section "STEP 7 of 11 - Microsoft Office Update"
 
 if ($SkipOfficeUpdate) {
     Write-Log "Skipped (SkipOfficeUpdate flag set)." "WARN"
@@ -517,7 +539,7 @@ if ($SkipOfficeUpdate) {
     if ($c2r) {
         try {
             Write-Log "Found C2R client: $c2r"
-            Write-Log "Triggering Office update (update runs in the background — the script will not wait for it to finish)..."
+            Write-Log "Triggering Office update (update runs in the background - the script will not wait for it to finish)..."
             if (-not $DryRun) {
                 # /update user starts the update service in the background and returns immediately.
                 # There is no reliable synchronous wait for C2R updates via command line.
@@ -525,7 +547,7 @@ if ($SkipOfficeUpdate) {
             }
             Write-Log "$(if ($DryRun) {'[DryRun] Would trigger'} else {'Office update triggered'})." "OK"
             Write-Log "  Verify completion: open any Office app > File > Account > Update Options." "WARN"
-            Add-StepResult "Office Update" "OK" "C2R triggered — verify in File > Account"
+            Add-StepResult "Office Update" "OK" "C2R triggered - verify in File > Account"
         } catch {
             Write-Log "Office C2R update failed: $($_.Exception.Message)" "WARN"
             Write-Log "  Update manually: open any Office app > File > Account > Update Options > Update Now." "WARN"
@@ -540,10 +562,10 @@ if ($SkipOfficeUpdate) {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 8 — Windows Store App Updates
+# STEP 8 - Windows Store App Updates
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 8 of 11 — Windows Store App Updates"
+Write-Section "STEP 8 of 11 - Windows Store App Updates"
 
 if ($SkipStoreUpdate) {
     Write-Log "Skipped (SkipStoreUpdate flag set)." "WARN"
@@ -569,19 +591,19 @@ if ($SkipStoreUpdate) {
         $msg = $_.Exception.Message
         Write-Log "MDM Store update scan failed: $msg" "WARN"
         if ($msg -match 'not found|invalid class|Invalid namespace') {
-            Write-Log "  The MDM WMI class was not found — this is normal on non-enterprise or heavily" "WARN"
+            Write-Log "  The MDM WMI class was not found - this is normal on non-enterprise or heavily" "WARN"
             Write-Log "  customized Windows installations." "WARN"
         }
         Write-Log "  ACTION REQUIRED: Open the Microsoft Store > Library > Get updates." "WARN"
-        Add-StepResult "Store Updates" "Warning" "Manual update required — open Store > Library"
+        Add-StepResult "Store Updates" "Warning" "Manual update required - open Store > Library"
     }
 }
 
 # ---------------------------------------------------------------------------
-# STEP 9 — Third-Party App Updates (winget)
+# STEP 9 - Third-Party App Updates (winget)
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 9 of 11 — Third-Party App Updates (winget)"
+Write-Section "STEP 9 of 11 - Third-Party App Updates (winget)"
 
 if ($SkipWinget) {
     Write-Log "Skipped (SkipWinget flag set)." "WARN"
@@ -613,14 +635,14 @@ if ($SkipWinget) {
 
                 $wingetOutput | ForEach-Object { Write-Log "  [winget] $_" }
 
-                # Exit code -1978335135 (0x8A150021) = no applicable updates found — treat as success
+                # Exit code -1978335135 (0x8A150021) = no applicable updates found - treat as success
                 if ($wingetExit -eq 0 -or $wingetExit -eq -1978335135) {
                     Write-Log "winget upgrade complete." "OK"
                     Add-StepResult "winget Upgrades" "OK"
                 } else {
                     Write-Log "winget exited with code $wingetExit. Some upgrades may have failed." "WARN"
                     Write-Log "  Run 'winget upgrade' manually to see remaining items." "WARN"
-                    Add-StepResult "winget Upgrades" "Warning" "Exit code $wingetExit — check manually"
+                    Add-StepResult "winget Upgrades" "Warning" "Exit code $wingetExit - check manually"
                 }
             } catch {
                 Write-Log "winget upgrade failed to run: $($_.Exception.Message)" "ERROR"
@@ -631,16 +653,16 @@ if ($SkipWinget) {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 10 — System File Checker (SFC)
+# STEP 10 - System File Checker (SFC)
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 10 of 11 — System File Checker (SFC)"
+Write-Section "STEP 10 of 11 - System File Checker (SFC)"
 
 if ($SkipSFC) {
     Write-Log "Skipped (SkipSFC flag set)." "WARN"
     Add-StepResult "SFC Scan" "Skipped"
 } else {
-    Write-Log "Running SFC /scannow — this may take 10–30 minutes. Please wait..."
+    Write-Log "Running SFC /scannow - this may take 10-30 minutes. Please wait..."
 
     try {
         if (-not $DryRun) {
@@ -650,7 +672,7 @@ if ($SkipSFC) {
             Write-Log "SFC process exited (code: $sfcExit)."
 
             # Parse the CBS log for the SFC result summary.
-            # CBS.log is cumulative and can be very large — only read the tail.
+            # CBS.log is cumulative and can be very large - only read the tail.
             $cbsLog = "$env:SystemRoot\Logs\CBS\CBS.log"
             if (Test-Path $cbsLog) {
                 $recentLines = Get-Content $cbsLog -Tail 500 -ErrorAction SilentlyContinue
@@ -672,7 +694,7 @@ if ($SkipSFC) {
                         Write-Log "  A reboot is recommended to complete the repair." "WARN"
                         Write-Log "  After rebooting, re-run SFC to confirm all files are repaired." "WARN"
                         $Script:RebootRequired = $true
-                        Add-StepResult "SFC Scan" "Warning" "Files repaired — reboot then re-run SFC"
+                        Add-StepResult "SFC Scan" "Warning" "Files repaired - reboot then re-run SFC"
 
                     } elseif ($summary -match 'unable to fix') {
                         Write-Log "SFC: Corrupt files found but COULD NOT be repaired." "ERROR"
@@ -681,13 +703,13 @@ if ($SkipSFC) {
                         Write-Log "    2. Reboot the system" "ERROR"
                         Write-Log "    3. Re-run SFC /scannow" "ERROR"
                         Write-Log "  Full repair log: $env:SystemRoot\Logs\CBS\CBS.log" "WARN"
-                        Add-StepResult "SFC Scan" "Error" "Unfixable corruption — run DISM, reboot, re-run SFC"
+                        Add-StepResult "SFC Scan" "Error" "Unfixable corruption - run DISM, reboot, re-run SFC"
 
                     } elseif ($summary -match 'could not perform') {
                         Write-Log "SFC: Could not perform the requested operation." "ERROR"
                         Write-Log "  This sometimes occurs when SFC is run while the system needs a reboot." "WARN"
                         Write-Log "  Try rebooting and re-running the script, or run SFC from WinRE." "WARN"
-                        Add-StepResult "SFC Scan" "Error" "Could not perform operation — try after reboot"
+                        Add-StepResult "SFC Scan" "Error" "Could not perform operation - try after reboot"
 
                     } else {
                         Write-Log "SFC completed. Review CBS.log for details: $cbsLog" "WARN"
@@ -697,7 +719,7 @@ if ($SkipSFC) {
                 } else {
                     Write-Log "No [SR] entries found in recent CBS log. SFC output may be unavailable." "WARN"
                     Write-Log "  Try re-running SFC manually: sfc /scannow" "WARN"
-                    Add-StepResult "SFC Scan" "Warning" "No CBS log entries — re-run manually"
+                    Add-StepResult "SFC Scan" "Warning" "No CBS log entries - re-run manually"
                 }
             } else {
                 Write-Log "CBS.log not found at expected path: $cbsLog" "WARN"
@@ -715,16 +737,16 @@ if ($SkipSFC) {
 }
 
 # ---------------------------------------------------------------------------
-# STEP 11 — DISM Image Health Repair
+# STEP 11 - DISM Image Health Repair
 # ---------------------------------------------------------------------------
 
-Write-Section "STEP 11 of 11 — DISM Image Health Repair"
+Write-Section "STEP 11 of 11 - DISM Image Health Repair"
 
 if ($SkipDISM) {
     Write-Log "Skipped (SkipDISM flag set)." "WARN"
     Add-StepResult "DISM Repair" "Skipped"
 } else {
-    # DISM /RestoreHealth downloads files from Windows Update — internet required
+    # DISM /RestoreHealth downloads files from Windows Update - internet required
     Write-Log "Checking internet connectivity (required for DISM /RestoreHealth)..."
     $hasInternet = Test-InternetConnectivity
 
@@ -732,9 +754,9 @@ if ($SkipDISM) {
         Write-Log "No internet connection. DISM /RestoreHealth requires internet access to download repair files." "ERROR"
         Write-Log "  To run offline, mount a Windows ISO and use:" "WARN"
         Write-Log "  DISM /Online /Cleanup-Image /RestoreHealth /Source:WIM:D:\sources\install.wim:1 /LimitAccess" "WARN"
-        Add-StepResult "DISM Repair" "Error" "No internet — skipped"
+        Add-StepResult "DISM Repair" "Error" "No internet - skipped"
     } else {
-        Write-Log "Running DISM /RestoreHealth — this may take 10–20 minutes. Please wait..."
+        Write-Log "Running DISM /RestoreHealth - this may take 10-20 minutes. Please wait..."
 
         try {
             if (-not $DryRun) {
@@ -750,31 +772,31 @@ if ($SkipDISM) {
                         Add-StepResult "DISM Repair" "OK" "No issues found"
                     }
                     3010 {
-                        Write-Log "DISM: Repair successful — a reboot is required to complete the operation." "WARN"
+                        Write-Log "DISM: Repair successful - a reboot is required to complete the operation." "WARN"
                         $Script:RebootRequired = $true
-                        Add-StepResult "DISM Repair" "OK" "Repaired — reboot required"
+                        Add-StepResult "DISM Repair" "OK" "Repaired - reboot required"
                     }
-                    -2146498529 {  # 0x800f081f — source files not found
+                    -2146498529 {  # 0x800f081f - source files not found
                         Write-Log "DISM Error 0x800f081f: Source files not found." "ERROR"
                         Write-Log "  Windows Update could not provide the repair source." "ERROR"
                         Write-Log "  Fixes:" "ERROR"
                         Write-Log "    - Ensure Windows Update is not paused (Settings > Windows Update)" "ERROR"
                         Write-Log "    - Use a mounted Windows ISO as the source:" "WARN"
                         Write-Log "      DISM /Online /Cleanup-Image /RestoreHealth /Source:WIM:D:\sources\install.wim:1" "WARN"
-                        Add-StepResult "DISM Repair" "Error" "0x800f081f — source not found; see log"
+                        Add-StepResult "DISM Repair" "Error" "0x800f081f - source not found; see log"
                     }
-                    -2146498810 {  # 0x800f0906 — download failed
+                    -2146498810 {  # 0x800f0906 - download failed
                         Write-Log "DISM Error 0x800f0906: Could not download repair files." "ERROR"
                         Write-Log "  Fixes:" "ERROR"
                         Write-Log "    - Check Windows Update service: Get-Service wuauserv" "WARN"
                         Write-Log "    - Temporarily disable proxy/VPN and retry" "WARN"
                         Write-Log "    - Try: net stop wuauserv && net start wuauserv then re-run" "WARN"
-                        Add-StepResult "DISM Repair" "Error" "0x800f0906 — download failed; see log"
+                        Add-StepResult "DISM Repair" "Error" "0x800f0906 - download failed; see log"
                     }
-                    -2146498809 {  # 0x800f0907 — invalid component
+                    -2146498809 {  # 0x800f0907 - invalid component
                         Write-Log "DISM Error 0x800f0907: Invalid or unsupported component." "ERROR"
                         Write-Log "  This Windows version may not support this DISM operation." "WARN"
-                        Add-StepResult "DISM Repair" "Error" "0x800f0907 — unsupported operation"
+                        Add-StepResult "DISM Repair" "Error" "0x800f0907 - unsupported operation"
                     }
                     default {
                         Write-Log "DISM completed with exit code $dismExit." "WARN"
@@ -790,7 +812,7 @@ if ($SkipDISM) {
                                 $dismError | ForEach-Object { Write-Log "    $_" "WARN" }
                             }
                         }
-                        Add-StepResult "DISM Repair" "Warning" "Exit code $dismExit — review dism.log"
+                        Add-StepResult "DISM Repair" "Warning" "Exit code $dismExit - review dism.log"
                     }
                 }
             } else {
@@ -806,18 +828,18 @@ if ($SkipDISM) {
 }
 
 # ---------------------------------------------------------------------------
-# BONUS — Disk Optimization
+# BONUS - Disk Optimization
 # ---------------------------------------------------------------------------
 
-Write-Section "BONUS — Disk Optimization"
+Write-Section "BONUS - Disk Optimization"
 
 if ($SkipDiskOptimize) {
     Write-Log "Skipped (SkipDiskOptimize flag set)." "WARN"
     Add-StepResult "Disk Optimization" "Skipped"
 } else {
     try {
-        $volumes = Get-Volume |
-            Where-Object { $_.DriveType -eq "Fixed" -and $_.DriveLetter -and $_.FileSystem -eq "NTFS" }
+        $volumes = @(Get-Volume |
+            Where-Object { $_.DriveType -eq "Fixed" -and $_.DriveLetter -and $_.FileSystem -eq "NTFS" })
 
         if (-not $volumes) {
             Write-Log "No fixed NTFS volumes found to optimize." "WARN"
@@ -867,7 +889,7 @@ $cFreeEnd = Get-FreeSpaceGB -DriveLetter 'C'
 if ($null -ne $cFreeStart -and $null -ne $cFreeEnd) {
     $freed = [math]::Round($cFreeEnd - $cFreeStart, 2)
     $freedLabel = if ($freed -ge 0) { "+${freed} GB freed" } else { "${freed} GB (other processes wrote to disk)" }
-    Write-Log "Drive C: free space: ${cFreeStart} GB → ${cFreeEnd} GB  ($freedLabel)"
+    Write-Log "Drive C: free space: ${cFreeStart} GB -> ${cFreeEnd} GB  ($freedLabel)"
 } else {
     Write-Log "Drive C: free space data unavailable." "WARN"
 }
@@ -884,7 +906,7 @@ $Script:StepResults | ForEach-Object {
         default    { "[ERR]  " }
     }
     $line = "$icon $($_.Step)"
-    if ($_.Note) { $line += " — $($_.Note)" }
+    if ($_.Note) { $line += " - $($_.Note)" }
     $level = switch -Regex ($_.Status) {
         '^OK'      { "OK"   }
         'Skipped'  { "WARN" }

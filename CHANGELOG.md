@@ -5,7 +5,17 @@ All notable changes to FieldKit are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 2.2.0
+## [2.2.1] - 2026-12-30
+
+### Fixed
+
+- Clear temporary files checks and deletes each file or folder as one open item, not by its path. A temp folder that is a link to another place is left alone, and the result says so. So is a folder that belongs to another account. Preview no longer counts files and folders that are in use.
+- Clear temporary files finishes when a folder's name is only dots and spaces, and leaves a folder whole when a program is working in it.
+- `PC-Maintenance.ps1` clears loose temporary files older than 24 hours and leaves folders alone. It no longer follows the `TEMP` and `TMP` settings to another folder. If you run it on a schedule, replace your copy. On a computer with several accounts, the old version could be used by another account to empty a folder of its choice. The guide's commands changed too.
+- `PC-Maintenance.ps1` runs on Windows PowerShell 5.1, the version that comes with Windows. Long dashes in its text stopped it from starting there; it ran only on PowerShell 7.
+- `PC-Maintenance.ps1` no longer reports an error when Windows is up to date.
+
+## [2.2.0] - 2026-12-28
 
 ### Fixed
 

@@ -209,22 +209,28 @@ public static class AppPaths
     }
 
     /// <summary>
-    /// Whether a folder's own ACL lets only Administrators, SYSTEM and the
-    /// current account write to it. False when the ACL cannot be read.
+    /// Whether a folder belongs to Administrators, SYSTEM or the current account,
+    /// and its own ACL lets only them write to it. False when that cannot be read.
     /// </summary>
     public static bool IsWritableOnlyByThisAccount(string directory)
     {
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
-            var security = new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Access);
-            return OnlyTheseCanWrite(security, identity.User);
+            var security = new DirectoryInfo(directory).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            return OwnedAndWritableOnlyBy(security, identity.User);
         }
         catch (Exception ex) when (IsFileSystemOrSecurityFailure(ex))
         {
             return false;
         }
     }
+
+    /// <summary>An owner can change the ACL at any time, so the ACL alone is not enough.</summary>
+    internal static bool OwnedAndWritableOnlyBy(FileSystemSecurity security, SecurityIdentifier? account) =>
+        security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
+        && ((account is not null && owner.Equals(account)) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
+        && OnlyTheseCanWrite(security, account);
 
     /// <summary>
     /// Whether only Administrators and SYSTEM can change a folder: not a link,

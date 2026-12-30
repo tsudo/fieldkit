@@ -4,7 +4,7 @@
 
 **Title:** PC Maintenance Guide with PowerShell Reference
 **Description:** Step-by-step procedures for Windows PC maintenance, with inline PowerShell commands and an automated script.
-**Last Updated:** 2026-02-26
+**Last Updated:** 2026-12-30
 **Author:** Keith S. Crawford // @tsudo on Github & Twitter
 **DISCLAIMER:** Use at your own risk.
 **LICENSE:** [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) — Creative Commons Attribution-ShareAlike 4.0 International License.
@@ -78,18 +78,14 @@ Checkpoint-Computer `
 
 ### Step 2 — Clear Temporary Files
 
-Removes cached and temporary files from user and system locations to recover disk space.
+Removes loose files older than 24 hours from your own temp folder and from `C:\Windows\Temp`. Folders stay: FieldKit and Storage Sense (Step 5) can clear some of them.
 
 **Script:** Automated
 
 ```powershell
-# User temp folders
-Remove-Item -Path "$env:TEMP\*"                    -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path "$env:TMP\*"                     -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path "$env:LOCALAPPDATA\Temp\*"       -Recurse -Force -ErrorAction SilentlyContinue
-
-# System temp folder (requires Admin)
-Remove-Item -Path "$env:SystemRoot\Temp\*"         -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem "$env:LOCALAPPDATA\Temp", "$env:SystemRoot\Temp" -File -Force -ErrorAction SilentlyContinue |
+    Where-Object LastWriteTime -lt (Get-Date).AddHours(-24) |
+    Remove-Item -Force -ErrorAction SilentlyContinue
 
 # Run built-in Disk Cleanup with a saved profile
 # First-time setup (interactive): cleanmgr.exe /sageset:1
@@ -351,7 +347,7 @@ Get-ScheduledTask |
 | Task | PowerShell / Command |
 |------|----------------------|
 | Create restore point | `Checkpoint-Computer -Description "Backup" -RestorePointType MODIFY_SETTINGS` |
-| Clear user temp files | `Remove-Item "$env:TEMP\*" -Recurse -Force` |
+| Clear temp files | See [Step 2](#step-2--clear-temporary-files) |
 | Empty Recycle Bin | `Clear-RecycleBin -Force` |
 | Flush DNS cache | `Clear-DnsClientCache` |
 | Open Storage Sense | `Start-Process "ms-settings:storagesense"` |
