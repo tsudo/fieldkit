@@ -229,7 +229,7 @@ public static class AppPaths
     /// <summary>An owner can change the ACL at any time, so the ACL alone is not enough.</summary>
     internal static bool OwnedAndWritableOnlyBy(FileSystemSecurity security, SecurityIdentifier? account) =>
         security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
-        && (owner.Equals(account) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
+        && ((account is not null && owner.Equals(account)) || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || owner.IsWellKnown(WellKnownSidType.LocalSystemSid))
         && OnlyTheseCanWrite(security, account);
 
     /// <summary>

@@ -20,8 +20,9 @@ internal sealed class HeldEntry : IDisposable
     public void Dispose() => _handle.Dispose();
 
     /// <summary>
-    /// Opens a folder and keeps it, and every folder above it, from being renamed,
-    /// removed or turned into a link while it is held.
+    /// Opens a folder and keeps it, and every folder above it, from being renamed
+    /// or removed while it is held. An emptied folder can still be made a link, so
+    /// what is reached through its path is checked with <see cref="IsAt"/>.
     /// </summary>
     public static HeldEntry Folder(string path) => Open(path, FileShare.Read, folder: true);
 
@@ -50,15 +51,20 @@ internal sealed class HeldEntry : IDisposable
     /// <summary>False when a link higher up in the path leads somewhere else.</summary>
     public bool IsAt(string expected) => string.Equals(FinalPath(_handle), expected, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Deletes this file, or this folder with everything in it. Links inside stop it; they are never followed.</summary>
+    /// <summary>
+    /// Deletes this file, or this folder with everything in it. Check
+    /// <see cref="IsAt"/> first. A link inside, or a folder that becomes one
+    /// meanwhile, stops it; links are never followed.
+    /// </summary>
     public void DeleteTree()
     {
         if (System.IO.File.GetAttributes(_handle).HasFlag(FileAttributes.Directory))
         {
-            // This folder is held, so its path cannot lead elsewhere in the meantime.
             foreach (var entry in new DirectoryInfo(_path).GetFileSystemInfos())
             {
                 using var child = entry is DirectoryInfo ? Folder(entry.FullName) : File(entry.FullName);
+                // Asked of the open child itself, so a link anywhere above it shows.
+                if (!child.IsAt(entry.FullName)) throw new IOException($"{entry.FullName} is not where it should be.");
                 child.DeleteTree();
             }
         }

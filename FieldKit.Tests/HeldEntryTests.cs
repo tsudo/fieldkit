@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using FieldKit.Services;
 using FieldKit.Tasks;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 
 namespace FieldKit.Tests;
@@ -167,15 +169,52 @@ public sealed class HeldEntryTests : IDisposable
         Directory.Delete(link);
     }
 
-    [Fact]
-    public void An_empty_folder_that_is_held_cannot_become_a_link()
+    [Theory]
+    [InlineData("")]
+    [InlineData("sub")]
+    public void A_held_folder_that_is_made_a_link_does_not_lead_the_delete_elsewhere(string inner)
     {
-        var folder = Directory.CreateDirectory(Path.Combine(Root, "empty")).FullName;
-        using var held = HeldEntry.Folder(folder);
-
-        // Making a junction needs the folder opened for writing.
-        Assert.Throws<IOException>(() => File.OpenHandle(folder, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, (FileOptions)0x02000000));
+        var folder = Directory.CreateDirectory(Path.Combine(Root, "emptied", inner)).FullName;
+        OldFile(Path.Combine(Outside, "sub", "keep.txt"));
+        using (var held = HeldEntry.Folder(folder))
+        {
+            MakeLink(folder, Outside);
+            Assert.Equal(2, Directory.GetFileSystemEntries(folder).Length); // the path leads outside now
+            Assert.Throws<IOException>(held.DeleteTree);
+        }
+        Assert.True(File.Exists(Path.Combine(Outside, "keep.txt")) && File.Exists(Path.Combine(Outside, "sub", "keep.txt")));
+        Directory.Delete(folder);
     }
+
+    /// <summary>Makes an existing empty folder a junction, through a handle that no share mode blocks.</summary>
+    private static void MakeLink(string folder, string target)
+    {
+        var name = System.Text.Encoding.Unicode.GetBytes(@"\??\" + target);
+        using var data = new MemoryStream();
+        using (var w = new BinaryWriter(data, System.Text.Encoding.Unicode, leaveOpen: true))
+        {
+            w.Write(0xA0000003u);                      // mount point
+            w.Write((ushort)(8 + name.Length + 4));    // bytes after this header
+            w.Write((ushort)0);
+            w.Write((ushort)0);                        // target: offset, length
+            w.Write((ushort)name.Length);
+            w.Write((ushort)(name.Length + 2));        // shown name: offset, length
+            w.Write((ushort)0);
+            w.Write(name);
+            w.Write(0u);                               // two terminators
+        }
+        using var handle = CreateFileW(folder, 0x100 /* write attributes */, 7, 0, 3, 0x02200000, 0);
+        Assert.False(handle.IsInvalid);
+        Assert.True(DeviceIoControl(handle, 0x900A4, data.ToArray(), (uint)data.Length, 0, 0, out _, 0),
+            new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()).Message);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, uint inputSize, nint output, uint outputSize, out uint returned, nint overlapped);
 
     [Fact]
     public void A_folder_with_a_file_in_use_stays_whole()
