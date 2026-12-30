@@ -5,7 +5,15 @@ All notable changes to FieldKit are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 2.2.0
+## [Unreleased]
+
+### Fixed
+
+- `PC-Maintenance.ps1` clears loose temporary files older than 24 hours and leaves folders alone. It no longer follows the `TEMP` and `TMP` settings to another folder. If you run it on a schedule, replace your copy. The guide's commands changed too.
+- `PC-Maintenance.ps1` runs on Windows PowerShell 5.1, the version that comes with Windows. Long dashes in its text stopped it from starting there; it ran only on PowerShell 7.
+- `PC-Maintenance.ps1` no longer reports an error when Windows is up to date.
+
+## [2.2.0] - 2026-12-28
 
 ### Fixed
 
